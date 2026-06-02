@@ -1,0 +1,6 @@
+{
+  "dataset": "nq_open",
+  "split": "validation",
+  "q_field": "question",
+  "a_field": "answer"
+}

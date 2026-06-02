@@ -1,0 +1,27 @@
+%% UR-RAG: Proxy label assignment in collect_crc_ready_rag.py
+%% Render: mmdc -i label_logic.mmd -o label_logic.pdf -b transparent -t neutral
+flowchart LR
+    classDef input  fill:#FFF7E6,stroke:#B07000,color:#3A2300,stroke-width:1px;
+    classDef proc   fill:#FFFFFF,stroke:#444444,color:#111,stroke-width:1px;
+    classDef labret fill:#FBE9E9,stroke:#8B1A1A,color:#3F0D0D,stroke-width:1px;
+    classDef labgen fill:#FBE9E9,stroke:#8B1A1A,color:#3F0D0D,stroke-width:1px;
+    classDef labok  fill:#E6F4EA,stroke:#1E7B3A,color:#0E3F1D,stroke-width:1px;
+    classDef labsys fill:#EEEEEE,stroke:#666666,color:#222,stroke-width:1px,stroke-dasharray:4 3;
+
+    IN["Logged inputs:<br/>gold answer y, retrieved docs D,<br/>predicted answer y_hat"]:::input
+
+    EVID["Evidence adequacy check<br/>(lexical ∪ support)"]:::proc
+    ANS["Answer correctness check"]:::proc
+
+    LR1["fail_ret = 1<br/>fail_gen = 0"]:::labret
+    LG1["fail_ret = 0<br/>fail_gen = 1"]:::labgen
+    OK["is_correct = 1<br/>fail_ret = fail_gen = 0"]:::labok
+    SYS["fail_sys = 1<br/>(dropped before calibration)"]:::labsys
+
+    IN --> EVID
+    EVID -- fails --> LR1
+    EVID -- passes --> ANS
+    ANS -- incorrect --> LG1
+    ANS -- correct   --> OK
+
+    IN -. system / runtime error .-> SYS

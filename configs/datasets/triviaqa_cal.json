@@ -1,0 +1,8 @@
+{
+  "dataset": "trivia_qa",
+  "subset": "unfiltered",
+  "split": "validation",
+  "q_field": "question",
+  "a_field": "answer.text.0",
+  "id_field": "question_id"
+}

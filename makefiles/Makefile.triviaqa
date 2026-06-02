@@ -1,0 +1,527 @@
+# ============================
+# Makefile.triviaqa
+# ============================
+
+PYTHON ?= python
+GPU_ID ?= 0
+RUN_TS := $(shell date +"%Y%m%d-%H%M%S")
+export RUN_TS
+
+WORKERS ?= 4
+MAKE_JOBS ?= 2
+
+THIS_MAKEFILE := $(lastword $(MAKEFILE_LIST))
+
+# ------------ Directories ------------
+
+DATA_DIR        := data
+RAW_DIR         := $(DATA_DIR)/raw
+CORPUS_DIR      := $(DATA_DIR)/corpus
+PROC_DIR        := $(DATA_DIR)/processed
+
+EXP_DIR         := experiments
+TRIVIAQA_DIR    := $(EXP_DIR)/triviaqa
+RAG_CRC_DIR     := $(TRIVIAQA_DIR)/unified_rag_20260208-014948_seed0_a0.20_lr1.0_ls1.0_q0.8.DPR_cluster_hfopenai_dpr_03072026_1
+# ------------ Dataset config / paths ------------
+
+TRIVIAQA_CFG    := configs/datasets/triviaqa_cal.json
+TRIVIAQA_JSONL  := $(RAW_DIR)/triviaqa_cal.jsonl
+
+TRIVIAQA_CORPUS_TXT   := $(CORPUS_DIR)/triviaqa_evidence.txt
+TRIVIAQA_CORPUS_JSONL := $(CORPUS_DIR)/triviaqa_evidence.jsonl
+TRIVIAQA_CORPUS := $(TRIVIAQA_CORPUS_TXT)
+
+# ID lock + checkpointing
+# NOTE: scripts/offline/hf_to_jsonl.py writes a normalized JSONL with key "id".
+# If you use a custom JSONL with a different id key, override:
+#   make -f makefiles/Makefile.triviaqa ID_FIELD=question_id
+ID_FIELD ?= id
+CHECKPOINT_EVERY ?= 300
+
+# ------------ CRC artefacts (RAG) ------------
+
+TRIVIAQA_CHEAP_RAG_PKL      := $(RAG_CRC_DIR)/cheap_rag_crc.pkl
+TRIVIAQA_EXP_RAG_PKL        := $(RAG_CRC_DIR)/exp_rag_crc.pkl
+
+TRIVIAQA_CHEAP_RAG_CAL_PKL  := $(RAG_CRC_DIR)/cheap_rag_crc_cal.pkl
+TRIVIAQA_CHEAP_RAG_VAL_PKL  := $(RAG_CRC_DIR)/cheap_rag_crc_val.pkl
+TRIVIAQA_EXP_RAG_CAL_PKL    := $(RAG_CRC_DIR)/exp_rag_crc_cal.pkl
+TRIVIAQA_EXP_RAG_VAL_PKL    := $(RAG_CRC_DIR)/exp_rag_crc_val.pkl
+
+TRIVIAQA_CHEAP_RAG_POL := $(RAG_CRC_DIR)/cheap_policy_rag.json
+TRIVIAQA_EXP_RAG_POL   := $(RAG_CRC_DIR)/exp_policy_rag.json
+
+TRIVIAQA_CHEAP_RET_POL := $(RAG_CRC_DIR)/cheap_policy_ret.json
+TRIVIAQA_EXP_RET_POL   := $(RAG_CRC_DIR)/exp_policy_ret.json
+
+TRIVIAQA_CHEAP_SE_POL := $(RAG_CRC_DIR)/cheap_policy_se.json
+TRIVIAQA_EXP_SE_POL   := $(RAG_CRC_DIR)/exp_policy_se.json
+
+TRIVIAQA_CHEAP_UNI_POL := $(RAG_CRC_DIR)/cheap_crag_unified.json
+TRIVIAQA_EXP_UNI_POL   := $(RAG_CRC_DIR)/exp_crag_unified.json
+
+TRIVIAQA_UNI_SWEEP_CSV := $(RAG_CRC_DIR)/unified_sweep.csv
+TRIVIAQA_PLOTS_DIR := $(RAG_CRC_DIR)/plots
+
+# ------------ Models & risk ------------
+
+CHEAP_MODEL := mistralai/Mistral-7B-Instruct-v0.3
+EXP_MODEL   := microsoft/phi-2
+
+CHEAP_PROVIDER := openai
+EXP_PROVIDER   := openai
+
+CHEAP_OPENAI_MODEL := gpt-4o-mini
+EXP_OPENAI_MODEL   := gpt-4.1-mini
+
+ALPHA_RET := 0.20
+ALPHA_SE  := 0.20
+# One knob for unified
+ALPHA_UNI := 0.20
+
+# Unified C-RAG knobs (calibrate_crag_unified.py args)
+LAMBDA_RET  ?= 1.0
+LAMBDA_SE   ?= 1.0
+SE_QUANTILE ?= 0.8
+
+# Collection params
+MAX_EXAMPLES    := 2500
+NUM_SAMPLES     := 8
+TEMPERATURE     := 1.0
+TOP_P           := 0.95
+MAX_NEW_TOKENS  := 64
+ROUGE_THRESHOLD := 0.20
+F1_EVIDENCE_THRESHOLD := 0.30
+MAX_ALIASES_GOLDEN_ANS := 10
+
+TOP_K_DOCS := 10
+
+# Retriever backend (bm25_lucene / dpr)
+RETRIEVER_KIND ?= bm25_lucene
+
+# Dense retriever knobs (used when RETRIEVER_KIND=dpr)
+DENSE_CACHE_DIR ?= $(CORPUS_DIR)
+DENSE_BATCH_SIZE ?= 16
+
+
+ENTAILMENT_MODE         := hf
+ENTAILMENT_HF_MODEL     := microsoft/deberta-v2-xlarge-mnli
+ENTAILMENT_OPENAI_MODEL := gpt-4.1-mini
+ENTAILMENT_THRESHOLD    := 0.4
+
+TRIVIAQA_TELEMETRY := $(TRIVIAQA_DIR)/logs/telemetry.jsonl
+
+# ------------ Helpers ------------
+
+define RUN_GPU
+CUDA_VISIBLE_DEVICES=$(GPU_ID) $(PYTHON) $(1)
+endef
+
+# ------------ Phony targets ------------
+
+.PHONY: all dirs \
+        triviaqa_from_hf triviaqa_build_corpus \
+        triviaqa_collect_crc_rag_cheap triviaqa_collect_crc_rag_exp triviaqa_collect_crc_rag triviaqa_collect_crc_rag_parallel \
+        triviaqa_split_crc_rag \
+        triviaqa_calibrate_rag_cheap triviaqa_calibrate_rag_exp triviaqa_calibrate_rag \
+        triviaqa_calibrate_ret_cheap triviaqa_calibrate_ret_exp triviaqa_calibrate_ret \
+        triviaqa_calibrate_se_cheap triviaqa_calibrate_se_exp triviaqa_calibrate_se \
+        triviaqa_sweep_unified_hparams triviaqa_calibrate_crag_unified \
+        triviaqa_eval_always_cheap triviaqa_eval_always_exp \
+        triviaqa_eval_ret_baseline triviaqa_eval_se_baseline triviaqa_eval_se_heuristic \
+        triviaqa_eval_rag_crc triviaqa_eval_crag_unified \
+        triviaqa_retrieval_metrics triviaqa_aggregate_telemetry \
+        triviaqa_full_offline triviaqa_full_offline_with_data_load
+
+# ============================================================
+# 0) Dirs
+# ============================================================
+
+dirs:
+	mkdir -p $(RAW_DIR) $(CORPUS_DIR) $(PROC_DIR)
+	mkdir -p $(TRIVIAQA_DIR) $(RAG_CRC_DIR)
+	mkdir -p $(TRIVIAQA_DIR)/logs
+
+# ============================================================
+# 1) HF -> JSONL
+# ============================================================
+
+$(TRIVIAQA_JSONL): $(TRIVIAQA_CFG) | dirs
+	$(PYTHON) scripts/offline/hf_to_jsonl.py \
+	  --config $(TRIVIAQA_CFG) \
+	  --out $(TRIVIAQA_JSONL)
+
+triviaqa_from_hf: $(TRIVIAQA_JSONL)
+
+# ============================================================
+# 2) JSONL -> corpus
+# ============================================================
+
+$(TRIVIAQA_CORPUS_JSONL) $(TRIVIAQA_CORPUS_TXT): $(TRIVIAQA_CFG) | dirs
+	$(PYTHON) scripts/online/build_triviaqa_corpus.py \
+	  --subset  $$(jq -r .subset $(TRIVIAQA_CFG)) \
+	  --split   $$(jq -r .split  $(TRIVIAQA_CFG)) \
+	  --out_jsonl $(TRIVIAQA_CORPUS_JSONL) \
+	  --out_txt   $(TRIVIAQA_CORPUS_TXT)
+
+triviaqa_build_corpus: $(TRIVIAQA_CORPUS_TXT) $(TRIVIAQA_CORPUS_JSONL)
+
+# ============================================================
+# 3) Collect CRC-ready RAG (cheap / exp)
+# ============================================================
+
+$(TRIVIAQA_CHEAP_RAG_PKL): $(TRIVIAQA_JSONL) $(TRIVIAQA_CORPUS) | dirs
+	$(call RUN_GPU, scripts/offline/collect_crc_ready_rag.py \
+	  --dataset $(TRIVIAQA_JSONL) \
+	  --corpus  $(TRIVIAQA_CORPUS) \
+	  --output  $(TRIVIAQA_CHEAP_RAG_PKL) \
+	  --id_field $(ID_FIELD) \
+	  --checkpoint_path $(TRIVIAQA_CHEAP_RAG_PKL).ckpt.pkl \
+	  --checkpoint_every $(CHECKPOINT_EVERY) \
+	  --model_name $(CHEAP_MODEL) \
+	  --provider $(CHEAP_PROVIDER) \
+	  --openai_model $(CHEAP_OPENAI_MODEL) \
+	  --num_samples $(NUM_SAMPLES) \
+	  --temperature $(TEMPERATURE) \
+	  --top_p $(TOP_P) \
+	  --max_new_tokens $(MAX_NEW_TOKENS) \
+	  --max_examples $(MAX_EXAMPLES) \
+	  --top_k $(TOP_K_DOCS) \
+	  --entailment_mode $(ENTAILMENT_MODE) \
+	  --entailment_hf_model $(ENTAILMENT_HF_MODEL) \
+	  --entailment_openai_model $(ENTAILMENT_OPENAI_MODEL) \
+	  --support_threshold $(ENTAILMENT_THRESHOLD) \
+	  --workers $(WORKERS) \
+	  --rouge_threshold $(ROUGE_THRESHOLD) \
+	  --f1_evidence_threshold $(F1_EVIDENCE_THRESHOLD) \
+	  --max_aliases $(MAX_ALIASES_GOLDEN_ANS) \
+	  --retriever_kind $(RETRIEVER_KIND) \
+	  --dense_cache_dir $(DENSE_CACHE_DIR) \
+	  --dense_batch_size $(DENSE_BATCH_SIZE))
+
+$(TRIVIAQA_EXP_RAG_PKL): $(TRIVIAQA_JSONL) $(TRIVIAQA_CORPUS) | dirs
+	$(call RUN_GPU, scripts/offline/collect_crc_ready_rag.py \
+	  --dataset $(TRIVIAQA_JSONL) \
+	  --corpus  $(TRIVIAQA_CORPUS) \
+	  --output  $(TRIVIAQA_EXP_RAG_PKL) \
+	  --id_field $(ID_FIELD) \
+	  --checkpoint_path $(TRIVIAQA_EXP_RAG_PKL).ckpt.pkl \
+	  --checkpoint_every $(CHECKPOINT_EVERY) \
+	  --model_name $(EXP_MODEL) \
+	  --provider $(EXP_PROVIDER) \
+	  --openai_model $(EXP_OPENAI_MODEL) \
+	  --num_samples $(NUM_SAMPLES) \
+	  --temperature $(TEMPERATURE) \
+	  --top_p $(TOP_P) \
+	  --max_new_tokens $(MAX_NEW_TOKENS) \
+	  --max_examples $(MAX_EXAMPLES) \
+	  --top_k $(TOP_K_DOCS) \
+	  --entailment_mode $(ENTAILMENT_MODE) \
+	  --entailment_hf_model $(ENTAILMENT_HF_MODEL) \
+	  --entailment_openai_model $(ENTAILMENT_OPENAI_MODEL) \
+	  --support_threshold $(ENTAILMENT_THRESHOLD) \
+	  --workers $(WORKERS) \
+	  --rouge_threshold $(ROUGE_THRESHOLD) \
+	  --f1_evidence_threshold $(F1_EVIDENCE_THRESHOLD) \
+	  --max_aliases $(MAX_ALIASES_GOLDEN_ANS) \
+	  --retriever_kind $(RETRIEVER_KIND) \
+	  --dense_cache_dir $(DENSE_CACHE_DIR) \
+	  --dense_batch_size $(DENSE_BATCH_SIZE))
+
+triviaqa_collect_crc_rag_cheap: $(TRIVIAQA_CHEAP_RAG_PKL)
+triviaqa_collect_crc_rag_exp:   $(TRIVIAQA_EXP_RAG_PKL)
+triviaqa_collect_crc_rag:       triviaqa_collect_crc_rag_cheap triviaqa_collect_crc_rag_exp
+
+triviaqa_collect_crc_rag_parallel:
+	$(MAKE) -f $(THIS_MAKEFILE) -j$(MAKE_JOBS) triviaqa_collect_crc_rag_cheap triviaqa_collect_crc_rag_exp
+
+# ============================================================
+# 3.5) Split CAL/VAL
+# ============================================================
+
+$(TRIVIAQA_CHEAP_RAG_CAL_PKL) $(TRIVIAQA_CHEAP_RAG_VAL_PKL) \
+$(TRIVIAQA_EXP_RAG_CAL_PKL)   $(TRIVIAQA_EXP_RAG_VAL_PKL): \
+    $(TRIVIAQA_CHEAP_RAG_PKL) $(TRIVIAQA_EXP_RAG_PKL)
+	$(PYTHON) scripts/offline/split_crc_ready_rag.py \
+	  --cheap_in      $(TRIVIAQA_CHEAP_RAG_PKL) \
+	  --exp_in        $(TRIVIAQA_EXP_RAG_PKL) \
+	  --cheap_cal_out $(TRIVIAQA_CHEAP_RAG_CAL_PKL) \
+	  --cheap_val_out $(TRIVIAQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_cal_out   $(TRIVIAQA_EXP_RAG_CAL_PKL) \
+	  --exp_val_out   $(TRIVIAQA_EXP_RAG_VAL_PKL) \
+	  --val_fraction  0.2 \
+	  --seed          0
+
+triviaqa_split_crc_rag: \
+  $(TRIVIAQA_CHEAP_RAG_CAL_PKL) $(TRIVIAQA_CHEAP_RAG_VAL_PKL) \
+  $(TRIVIAQA_EXP_RAG_CAL_PKL)   $(TRIVIAQA_EXP_RAG_VAL_PKL)
+
+# ============================================================
+# 4) Decomposed CRC (retrieval + SE)
+# ============================================================
+
+$(TRIVIAQA_CHEAP_RAG_POL): $(TRIVIAQA_CHEAP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_from_su.py \
+	  --cheap_pickle $(TRIVIAQA_CHEAP_RAG_CAL_PKL) \
+	  --alpha_ret $(ALPHA_RET) \
+	  --alpha_se  $(ALPHA_SE) \
+	  --out_policy $(TRIVIAQA_CHEAP_RAG_POL)
+
+$(TRIVIAQA_EXP_RAG_POL): $(TRIVIAQA_EXP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_from_su.py \
+	  --cheap_pickle $(TRIVIAQA_EXP_RAG_CAL_PKL) \
+	  --alpha_ret $(ALPHA_RET) \
+	  --alpha_se  $(ALPHA_SE) \
+	  --out_policy $(TRIVIAQA_EXP_RAG_POL)
+
+triviaqa_calibrate_rag_cheap: $(TRIVIAQA_CHEAP_RAG_POL)
+triviaqa_calibrate_rag_exp:   $(TRIVIAQA_EXP_RAG_POL)
+triviaqa_calibrate_rag:       triviaqa_calibrate_rag_cheap triviaqa_calibrate_rag_exp
+
+# ============================================================
+# 5) Retrieval-only CRC
+# ============================================================
+
+$(TRIVIAQA_CHEAP_RET_POL): $(TRIVIAQA_CHEAP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_retrieval_only.py \
+	  --crc_ready_pickle $(TRIVIAQA_CHEAP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_RET) \
+	  --out_policy $(TRIVIAQA_CHEAP_RET_POL)
+
+$(TRIVIAQA_EXP_RET_POL): $(TRIVIAQA_EXP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_retrieval_only.py \
+	  --crc_ready_pickle $(TRIVIAQA_EXP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_RET) \
+	  --out_policy $(TRIVIAQA_EXP_RET_POL)
+
+triviaqa_calibrate_ret_cheap: $(TRIVIAQA_CHEAP_RET_POL)
+triviaqa_calibrate_ret_exp:   $(TRIVIAQA_EXP_RET_POL)
+triviaqa_calibrate_ret:       triviaqa_calibrate_ret_cheap triviaqa_calibrate_ret_exp
+
+# ============================================================
+# 5.1) SE-only CRC
+# ============================================================
+
+$(TRIVIAQA_CHEAP_SE_POL): $(TRIVIAQA_CHEAP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_se_only.py \
+	  --crc_ready_pickle $(TRIVIAQA_CHEAP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_SE) \
+	  --out_policy $(TRIVIAQA_CHEAP_SE_POL)
+
+$(TRIVIAQA_EXP_SE_POL): $(TRIVIAQA_EXP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_se_only.py \
+	  --crc_ready_pickle $(TRIVIAQA_EXP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_SE) \
+	  --out_policy $(TRIVIAQA_EXP_SE_POL)
+
+triviaqa_calibrate_se_cheap: $(TRIVIAQA_CHEAP_SE_POL)
+triviaqa_calibrate_se_exp:   $(TRIVIAQA_EXP_SE_POL)
+triviaqa_calibrate_se:       triviaqa_calibrate_se_cheap triviaqa_calibrate_se_exp
+
+# ============================================================
+# 6) Sweep unified hyperparams (writes CSV)
+# ============================================================
+
+$(TRIVIAQA_UNI_SWEEP_CSV): triviaqa_split_crc_rag
+	$(PYTHON) scripts/offline/sweep_unified_hparams.py \
+	  --cheap_cal_pkl $(TRIVIAQA_CHEAP_RAG_CAL_PKL) \
+	  --exp_cal_pkl   $(TRIVIAQA_EXP_RAG_CAL_PKL) \
+	  --cheap_val_pkl $(TRIVIAQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_val_pkl   $(TRIVIAQA_EXP_RAG_VAL_PKL) \
+	  --alpha         $(ALPHA_UNI) \
+	  --out_csv       $(TRIVIAQA_UNI_SWEEP_CSV)
+
+triviaqa_sweep_unified_hparams: $(TRIVIAQA_UNI_SWEEP_CSV)
+
+# ============================================================
+# 7) Unified C-RAG policy (per tier)
+# ============================================================
+
+$(TRIVIAQA_CHEAP_UNI_POL): $(TRIVIAQA_CHEAP_RAG_CAL_PKL) $(TRIVIAQA_UNI_SWEEP_CSV)
+	$(PYTHON) scripts/offline/calibrate_crag_unified.py \
+	  --crc_ready_pickle $(TRIVIAQA_CHEAP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_UNI) \
+	  --lambda_ret $(LAMBDA_RET) \
+	  --lambda_se $(LAMBDA_SE) \
+	  --se_quantile $(SE_QUANTILE) \
+	  --out_policy $(TRIVIAQA_CHEAP_UNI_POL)
+
+$(TRIVIAQA_EXP_UNI_POL): $(TRIVIAQA_EXP_RAG_CAL_PKL) $(TRIVIAQA_UNI_SWEEP_CSV)
+	$(PYTHON) scripts/offline/calibrate_crag_unified.py \
+	  --crc_ready_pickle $(TRIVIAQA_EXP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_UNI) \
+	  --lambda_ret $(LAMBDA_RET) \
+	  --lambda_se $(LAMBDA_SE) \
+	  --se_quantile $(SE_QUANTILE) \
+	  --out_policy $(TRIVIAQA_EXP_UNI_POL)
+
+triviaqa_calibrate_crag_unified: $(TRIVIAQA_CHEAP_UNI_POL) $(TRIVIAQA_EXP_UNI_POL)
+
+# ============================================================
+# 8) Evals
+# ============================================================
+
+triviaqa_eval_always_cheap: triviaqa_split_crc_rag
+	$(PYTHON) scripts/offline/eval_always_ship.py --pkl $(TRIVIAQA_CHEAP_RAG_VAL_PKL) --label "cheap_rag_always_ship"
+
+triviaqa_eval_always_exp: triviaqa_split_crc_rag
+	$(PYTHON) scripts/offline/eval_always_ship.py --pkl $(TRIVIAQA_EXP_RAG_VAL_PKL) --label "exp_rag_always_ship"
+
+triviaqa_eval_ret_baseline: triviaqa_calibrate_ret triviaqa_split_crc_rag
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(TRIVIAQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(TRIVIAQA_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(TRIVIAQA_CHEAP_RET_POL) \
+	  --exp_policy   $(TRIVIAQA_EXP_RET_POL) \
+	  --pretty
+
+triviaqa_eval_se_baseline: triviaqa_calibrate_se triviaqa_split_crc_rag
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(TRIVIAQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(TRIVIAQA_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(TRIVIAQA_CHEAP_SE_POL) \
+	  --exp_policy   $(TRIVIAQA_EXP_SE_POL) \
+	  --pretty
+
+triviaqa_eval_se_heuristic: triviaqa_split_crc_rag
+	mkdir -p $(TRIVIAQA_PLOTS_DIR)
+	$(PYTHON) scripts/offline/eval_se_gating_no_crc.py \
+	  --cheap_pkl $(TRIVIAQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(TRIVIAQA_EXP_RAG_VAL_PKL) \
+	  --alpha     $(ALPHA_SE) \
+	  --plot_prefix $(TRIVIAQA_PLOTS_DIR)/triviaqa
+
+triviaqa_eval_rag_crc: triviaqa_calibrate_rag triviaqa_split_crc_rag
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(TRIVIAQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(TRIVIAQA_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(TRIVIAQA_CHEAP_RAG_POL) \
+	  --exp_policy   $(TRIVIAQA_EXP_RAG_POL) \
+	  --pretty
+
+triviaqa_eval_crag_unified: triviaqa_calibrate_crag_unified triviaqa_split_crc_rag
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(TRIVIAQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(TRIVIAQA_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(TRIVIAQA_CHEAP_UNI_POL) \
+	  --exp_policy   $(TRIVIAQA_EXP_UNI_POL) \
+	  --pretty
+
+triviaqa_retrieval_metrics: triviaqa_split_crc_rag
+	mkdir -p $(TRIVIAQA_PLOTS_DIR)
+	$(PYTHON) scripts/offline/retrieval_metrics.py \
+	  --cheap_pkl $(TRIVIAQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(TRIVIAQA_EXP_RAG_VAL_PKL) \
+	  --plot_prefix $(TRIVIAQA_PLOTS_DIR)/triviaqa
+
+triviaqa_aggregate_telemetry:
+	@if [ -f "$(TRIVIAQA_TELEMETRY)" ]; then \
+	  $(PYTHON) scripts/online/aggregate_telemetry.py --telemetry_path $(TRIVIAQA_TELEMETRY); \
+	else \
+	  echo "[triviaqa_aggregate_telemetry] SKIP: missing $(TRIVIAQA_TELEMETRY) (run controller inference to generate it)"; \
+	fi
+
+
+# ============================================================
+# 9) Full pipelines
+# ============================================================
+
+triviaqa_full_offline_with_data_load: \
+  dirs triviaqa_from_hf triviaqa_build_corpus \
+  triviaqa_collect_crc_rag_parallel triviaqa_split_crc_rag \
+  triviaqa_calibrate_rag triviaqa_calibrate_ret triviaqa_calibrate_se \
+  triviaqa_sweep_unified_hparams triviaqa_calibrate_crag_unified \
+  triviaqa_eval_always_cheap triviaqa_eval_always_exp \
+  triviaqa_eval_ret_baseline triviaqa_eval_se_baseline triviaqa_eval_se_heuristic \
+  triviaqa_eval_rag_crc triviaqa_eval_crag_unified \
+  triviaqa_retrieval_metrics triviaqa_aggregate_telemetry
+	@echo "=== Finished TriviaQA full offline pipeline (with data load) ==="
+
+triviaqa_full_offline: \
+  dirs triviaqa_collect_crc_rag_parallel triviaqa_split_crc_rag \
+  triviaqa_calibrate_rag triviaqa_calibrate_ret triviaqa_calibrate_se \
+  triviaqa_sweep_unified_hparams triviaqa_calibrate_crag_unified \
+  triviaqa_eval_always_cheap triviaqa_eval_always_exp \
+  triviaqa_eval_ret_baseline triviaqa_eval_se_baseline triviaqa_eval_se_heuristic \
+  triviaqa_eval_rag_crc triviaqa_eval_crag_unified \
+  triviaqa_retrieval_metrics triviaqa_aggregate_telemetry
+	@echo "=== Finished TriviaQA full offline pipeline ==="
+
+all: triviaqa_calibrate_rag
+
+
+# ============================================================
+# Eval only (no collect, no split, no calibration)
+# Assumes *_val.pkl and policy json files already exist in $(RAG_CRC_DIR)
+# ============================================================
+
+triviaqa_eval_from_results:
+	@echo "=== Running ALL evals from existing results dir ==="
+	@echo "Results dir: $(RAG_CRC_DIR)"
+	@echo ""
+
+	@echo "=== EVAL: Always-Ship (cheap) ==="
+	$(PYTHON) scripts/offline/eval_always_ship.py \
+	  --pkl $(TRIVIAQA_CHEAP_RAG_VAL_PKL) \
+	  --label cheap_rag_always_ship
+	@echo ""
+
+	@echo "=== EVAL: Always-Ship (exp) ==="
+	$(PYTHON) scripts/offline/eval_always_ship.py \
+	  --pkl $(TRIVIAQA_EXP_RAG_VAL_PKL) \
+	  --label exp_rag_always_ship
+	@echo ""
+
+	@echo "=== EVAL: RET-CRC (retrieval-only) ==="
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(TRIVIAQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(TRIVIAQA_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(TRIVIAQA_CHEAP_RET_POL) \
+	  --exp_policy   $(TRIVIAQA_EXP_RET_POL) \
+	  --pretty
+	@echo ""
+
+	@echo "=== EVAL: SE-CRC (SE-only) ==="
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(TRIVIAQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(TRIVIAQA_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(TRIVIAQA_CHEAP_SE_POL) \
+	  --exp_policy   $(TRIVIAQA_EXP_SE_POL) \
+	  --pretty
+	@echo ""
+
+	@echo "=== EVAL: RET+SE CRC (decomposed; tierwise gates) ==="
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(TRIVIAQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(TRIVIAQA_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(TRIVIAQA_CHEAP_RAG_POL) \
+	  --exp_policy   $(TRIVIAQA_EXP_RAG_POL) \
+	  --pretty
+	@echo ""
+
+	@echo "=== EVAL: Unified C-RAG (UR-RAG) ==="
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(TRIVIAQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(TRIVIAQA_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(TRIVIAQA_CHEAP_UNI_POL) \
+	  --exp_policy   $(TRIVIAQA_EXP_UNI_POL) \
+	  --pretty
+	@echo ""
+
+	@echo "=== EVAL: SE heuristic (no CRC) + plots ==="
+	mkdir -p $(TRIVIAQA_PLOTS_DIR)
+	$(PYTHON) scripts/offline/eval_se_gating_no_crc.py \
+	  --cheap_pkl $(TRIVIAQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(TRIVIAQA_EXP_RAG_VAL_PKL) \
+	  --alpha     $(ALPHA_SE) \
+	  --plot_prefix $(TRIVIAQA_PLOTS_DIR)/triviaqa
+	@echo ""
+
+	@echo "=== METRICS: Retrieval metrics + plots ==="
+	$(PYTHON) scripts/offline/retrieval_metrics.py \
+	  --cheap_pkl $(TRIVIAQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(TRIVIAQA_EXP_RAG_VAL_PKL) \
+	  --plot_prefix $(TRIVIAQA_PLOTS_DIR)/triviaqa
+	@echo ""
+
+	@echo "=== Finished eval-only run ==="

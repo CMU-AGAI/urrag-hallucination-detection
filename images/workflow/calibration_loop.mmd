@@ -1,0 +1,30 @@
+%% UR-RAG: Calibration loop (per tier)
+%% Render: mmdc -i calibration_loop.mmd -o calibration_loop.pdf -b transparent -t neutral
+flowchart LR
+    classDef input  fill:#EAF1FB,stroke:#1F4E79,color:#0D2A4D,stroke-width:1px;
+    classDef proc   fill:#FFFFFF,stroke:#444444,color:#111,stroke-width:1px;
+    classDef engine fill:#F2EAFB,stroke:#4B2A7B,color:#1B0E3A,stroke-width:1px;
+    classDef policy fill:#FFF7E6,stroke:#B07000,color:#3A2300,stroke-width:1px;
+    classDef report fill:#E6F4EA,stroke:#1E7B3A,color:#0E3F1D,stroke-width:1px;
+
+    T1[Tier-1 logged dataset]:::input
+    T2[Tier-2 logged dataset]:::input
+
+    SP["Shared id-level split<br/>(80% CAL / 20% VAL, fixed seed)"]:::proc
+    CAL[CAL: threshold learning]:::input
+    VAL[VAL: held-out reporting]:::input
+
+    ENG["Calibration engine (per tier):<br/>- fit r_lo, r_hi, S_scale on CAL<br/>- choose threshold τ via Hoeffding-UCB on CAL<br/>  (max coverage s.t. shipped risk ≤ α)"]:::engine
+
+    POL["Policy artifact (per tier):<br/>(λ, q, r_lo, r_hi, S_scale, τ)"]:::policy
+
+    SIM["Simulate decisions on VAL"]:::proc
+    REP["Report: coverage,<br/>shipped risk, Tier-2 usage / cost"]:::report
+
+    T1 --> SP
+    T2 --> SP
+    SP --> CAL
+    SP --> VAL
+    CAL --> ENG --> POL
+    POL --> SIM
+    VAL --> SIM --> REP

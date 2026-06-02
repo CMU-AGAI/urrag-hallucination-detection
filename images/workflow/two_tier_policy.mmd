@@ -1,0 +1,27 @@
+%% UR-RAG: Two-tier inference cascade
+%% Render: mmdc -i two_tier_policy.mmd -o two_tier_policy.pdf -b transparent -t neutral
+flowchart LR
+    classDef input    fill:#EAF1FB,stroke:#1F4E79,color:#0D2A4D,stroke-width:1px;
+    classDef tier     fill:#F2EAFB,stroke:#4B2A7B,color:#1B0E3A,stroke-width:1px;
+    classDef ship     fill:#E6F4EA,stroke:#1E7B3A,color:#0E3F1D,stroke-width:1px;
+    classDef abstain  fill:#FBE9E9,stroke:#8B1A1A,color:#3F0D0D,stroke-width:1px;
+    classDef artifact fill:#FFF7E6,stroke:#B07000,color:#3A2300,stroke-width:1px;
+
+    Q[User query x]:::input
+    POL["Calibrated policies (one JSON per tier)<br/>θ₁ = (λ₁, q₁, r_lo, r_hi, S_scale, τ₁)<br/>θ₂ = (λ₂, q₂, r_lo, r_hi, S_scale, τ₂)"]:::artifact
+
+    T1["Tier-1 RAG<br/>compute u₁(x)"]:::tier
+    T2["Tier-2 RAG<br/>compute u₂(x)"]:::tier
+
+    S1[Ship Tier-1 answer]:::ship
+    S2[Ship Tier-2 answer]:::ship
+    AB["Abstain"]:::abstain
+
+    Q --> T1
+    POL -.-> T1
+    POL -.-> T2
+
+    T1 -- "u₁(x) ≤ τ₁" --> S1
+    T1 -- "u₁(x) > τ₁" --> T2
+    T2 -- "u₂(x) ≤ τ₂" --> S2
+    T2 -- "u₂(x) > τ₂" --> AB

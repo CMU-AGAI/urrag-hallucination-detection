@@ -1,0 +1,8 @@
+{
+  "dataset": "hotpot_qa",
+  "subset": "fullwiki",
+  "split": "validation",
+  "q_field": "question",
+  "a_field": "answer",
+  "id_field": "id"
+}
