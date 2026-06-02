@@ -14,9 +14,9 @@ online from two policy JSON files: one for the cheap tier and one for the
 expensive tier.
 
 This repository is a public code release for the paper. It contains the core
-library, runnable calibration/inference scripts, examples, tests, and workflow
-diagrams. Large data, experiment directories, logs, posthoc comparison outputs,
-and audit artifacts are intentionally not included.
+library, runnable calibration/inference scripts, examples, tests, and public
+pipeline docs. Large data, experiment directories, logs, figures, posthoc
+comparison outputs, and audit artifacts are intentionally not included.
 
 ## Install
 
@@ -57,7 +57,6 @@ scripts/offline/       data shaping, collection, calibration, evaluation
 configs/datasets/      example dataset configs
 examples/              minimal backend example
 tests/                 smoke tests
-images/workflow/       method diagrams
 PIPELINE.md            public execution map
 ```
 
