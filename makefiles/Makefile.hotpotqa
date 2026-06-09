@@ -1,0 +1,517 @@
+# ============================
+# Makefile.hotpotqa
+# ============================
+
+PYTHON ?= python
+GPU_ID ?= 0
+RUN_TS := $(shell date +"%Y%m%d-%H%M%S")
+export RUN_TS
+
+WORKERS ?= 4
+MAKE_JOBS ?= 2
+SEED ?= 0
+RUN_TAG ?= run
+
+THIS_MAKEFILE := $(lastword $(MAKEFILE_LIST))
+
+# ------------ Directories ------------
+
+DATA_DIR        := data
+RAW_DIR         := $(DATA_DIR)/raw
+CORPUS_DIR      := $(DATA_DIR)/corpus
+PROC_DIR        := $(DATA_DIR)/processed
+
+EXP_DIR         := experiments
+HOTPOTQA_DIR    := $(EXP_DIR)/hotpotqa
+RAG_CRC_DIR ?= $(HOTPOTQA_DIR)/unified_rag_20260302-234627_seed0_a0.20_lr1.2_ls1.0_23march
+
+# ------------ Dataset config / paths ------------
+
+HOTPOTQA_CFG    := configs/datasets/hotpotqa_cal.json
+HOTPOTQA_JSONL  := $(RAW_DIR)/hotpotqa_cal.jsonl
+
+HOTPOTQA_CORPUS_TXT   := $(CORPUS_DIR)/hotpotqa_evidence.txt
+HOTPOTQA_CORPUS_JSONL := $(CORPUS_DIR)/hotpotqa_evidence.jsonl
+HOTPOTQA_CORPUS := $(HOTPOTQA_CORPUS_TXT)
+
+# ID lock + checkpointing
+# NOTE: If your jsonl uses a different id key, override:
+#   make -f Makefile.hotpotqa ID_FIELD=id
+ID_FIELD ?= id
+CHECKPOINT_EVERY ?= 1200
+
+# ------------ CRC artefacts (RAG) ------------
+
+HOTPOTQA_CHEAP_RAG_PKL      := $(RAG_CRC_DIR)/cheap_rag_crc.pkl
+HOTPOTQA_EXP_RAG_PKL        := $(RAG_CRC_DIR)/exp_rag_crc.pkl
+
+HOTPOTQA_CHEAP_RAG_CAL_PKL  := $(RAG_CRC_DIR)/cheap_rag_crc_cal.pkl
+HOTPOTQA_CHEAP_RAG_VAL_PKL  := $(RAG_CRC_DIR)/cheap_rag_crc_val.pkl
+HOTPOTQA_EXP_RAG_CAL_PKL    := $(RAG_CRC_DIR)/exp_rag_crc_cal.pkl
+HOTPOTQA_EXP_RAG_VAL_PKL    := $(RAG_CRC_DIR)/exp_rag_crc_val.pkl
+
+HOTPOTQA_CHEAP_RAG_POL := $(RAG_CRC_DIR)/cheap_policy_rag.json
+HOTPOTQA_EXP_RAG_POL   := $(RAG_CRC_DIR)/exp_policy_rag.json
+
+HOTPOTQA_CHEAP_RET_POL := $(RAG_CRC_DIR)/cheap_policy_ret.json
+HOTPOTQA_EXP_RET_POL   := $(RAG_CRC_DIR)/exp_policy_ret.json
+
+HOTPOTQA_CHEAP_SE_POL := $(RAG_CRC_DIR)/cheap_policy_se.json
+HOTPOTQA_EXP_SE_POL   := $(RAG_CRC_DIR)/exp_policy_se.json
+
+HOTPOTQA_CHEAP_UNI_POL := $(RAG_CRC_DIR)/cheap_crag_unified.json
+HOTPOTQA_EXP_UNI_POL   := $(RAG_CRC_DIR)/exp_crag_unified.json
+
+HOTPOTQA_UNI_SWEEP_CSV := $(RAG_CRC_DIR)/unified_sweep.csv
+HOTPOTQA_PLOTS_DIR := $(RAG_CRC_DIR)/plots
+
+# ------------ Models & risk ------------
+
+CHEAP_MODEL ?= mistralai/Mistral-7B-Instruct-v0.3
+EXP_MODEL   ?= microsoft/phi-2
+
+CHEAP_PROVIDER ?= openai
+EXP_PROVIDER   ?= openai
+
+CHEAP_OPENAI_MODEL ?= gpt-4.1-mini
+EXP_OPENAI_MODEL   ?= gpt-4.1
+
+ALPHA_RET ?= 0.2
+ALPHA_SE  ?= 0.2
+ALPHA_UNI ?= 0.2
+
+# Unified C-RAG knobs (calibrate_crag_unified.py args)
+LAMBDA_RET  ?= 1.0
+LAMBDA_SE   ?= 1.0
+SE_QUANTILE ?= 0.8
+
+# Collection params
+MAX_EXAMPLES    ?= 700
+NUM_SAMPLES     := 8
+TEMPERATURE     := 0.2
+TOP_P           := 0.95
+MAX_NEW_TOKENS  := 64
+ROUGE_THRESHOLD := 0.20
+F1_EVIDENCE_THRESHOLD := 0.30
+MAX_ALIASES_GOLDEN_ANS := 10
+
+TOP_K_DOCS := 5
+
+ENTAILMENT_MODE         := hf
+ENTAILMENT_HF_MODEL     := microsoft/deberta-v2-xlarge-mnli
+ENTAILMENT_OPENAI_MODEL := gpt-4.1-mini
+ENTAILMENT_THRESHOLD    := 0.4
+
+HOTPOTQA_TELEMETRY := $(HOTPOTQA_DIR)/logs/telemetry.jsonl
+
+# ------------ Retriever backend (match CMD defaults) ------------
+RETRIEVER_KIND ?= dpr
+DENSE_BATCH_SIZE ?= 8
+DENSE_STORE_DTYPE ?= fp32
+DENSE_SHARD_SIZE ?= 100000
+DENSE_SEARCH_BATCH_DOCS ?= 20000
+DENSE_SEARCH_DEVICE ?= auto
+DATASET_TAG ?= hotpotqa
+CACHE_DIR ?= $(CORPUS_DIR)/cache_$(DATASET_TAG)_$(RETRIEVER_KIND)
+
+# ------------ Helpers ------------
+
+define RUN_GPU
+CUDA_VISIBLE_DEVICES=$(GPU_ID) $(PYTHON) $(1)
+endef
+
+# ------------ Phony targets ------------
+
+.PHONY: all dirs \
+        hotpotqa_from_hf hotpotqa_build_corpus \
+        hotpotqa_collect_crc_rag_cheap hotpotqa_collect_crc_rag_exp hotpotqa_collect_crc_rag hotpotqa_collect_crc_rag_parallel \
+        hotpotqa_split_crc_rag \
+        hotpotqa_calibrate_rag_cheap hotpotqa_calibrate_rag_exp hotpotqa_calibrate_rag \
+        hotpotqa_calibrate_ret_cheap hotpotqa_calibrate_ret_exp hotpotqa_calibrate_ret \
+        hotpotqa_calibrate_se_cheap hotpotqa_calibrate_se_exp hotpotqa_calibrate_se \
+        hotpotqa_sweep_unified_hparams hotpotqa_calibrate_crag_unified \
+        hotpotqa_eval_all \
+        hotpotqa_eval_all_existing \
+        hotpotqa_eval_always_cheap hotpotqa_eval_always_exp \
+        hotpotqa_eval_ret_baseline hotpotqa_eval_se_baseline hotpotqa_eval_se_heuristic \
+        hotpotqa_eval_rag_crc hotpotqa_eval_crag_unified \
+        hotpotqa_retrieval_metrics hotpotqa_aggregate_telemetry \
+        hotpotqa_full_offline hotpotqa_full_offline_with_data_load
+
+# ============================================================
+# 0) Dirs
+# ============================================================
+
+dirs:
+	mkdir -p $(RAW_DIR) $(CORPUS_DIR) $(PROC_DIR)
+	mkdir -p $(HOTPOTQA_DIR) $(RAG_CRC_DIR)
+	mkdir -p $(HOTPOTQA_DIR)/logs
+
+# ============================================================
+# 1) HF -> JSONL
+# ============================================================
+
+$(HOTPOTQA_JSONL): $(HOTPOTQA_CFG) | dirs
+	$(PYTHON) scripts/offline/hf_to_jsonl.py \
+	  --config $(HOTPOTQA_CFG) \
+	  --out $(HOTPOTQA_JSONL)
+
+hotpotqa_from_hf: $(HOTPOTQA_JSONL)
+
+# ============================================================
+# 2) JSONL -> corpus
+# ============================================================
+
+$(HOTPOTQA_CORPUS_JSONL) $(HOTPOTQA_CORPUS_TXT): $(HOTPOTQA_CFG) | dirs
+	$(PYTHON) scripts/online/build_hotpotqa_corpus.py \
+	  --subset  $$(jq -r .subset $(HOTPOTQA_CFG)) \
+	  --split   $$(jq -r .split  $(HOTPOTQA_CFG)) \
+	  --out_jsonl $(HOTPOTQA_CORPUS_JSONL) \
+	  --out_txt   $(HOTPOTQA_CORPUS_TXT)
+
+hotpotqa_build_corpus: $(HOTPOTQA_CORPUS_TXT) $(HOTPOTQA_CORPUS_JSONL)
+
+# ============================================================
+# 3) Collect CRC-ready RAG (cheap / exp)
+# ============================================================
+
+$(HOTPOTQA_CHEAP_RAG_PKL): $(HOTPOTQA_JSONL) $(HOTPOTQA_CORPUS) | dirs
+	$(call RUN_GPU, scripts/offline/collect_crc_ready_rag.py \
+	  --dataset $(HOTPOTQA_JSONL) \
+	  --corpus  $(HOTPOTQA_CORPUS) \
+	  --output  $(HOTPOTQA_CHEAP_RAG_PKL) \
+	  --id_field $(ID_FIELD) \
+	  --checkpoint_path $(HOTPOTQA_CHEAP_RAG_PKL).ckpt.pkl \
+	  --checkpoint_every $(CHECKPOINT_EVERY) \
+	  --model_name $(CHEAP_MODEL) \
+	  --provider $(CHEAP_PROVIDER) \
+	  --openai_model $(CHEAP_OPENAI_MODEL) \
+	  --num_samples $(NUM_SAMPLES) \
+	  --temperature $(TEMPERATURE) \
+	  --top_p $(TOP_P) \
+	  --max_new_tokens $(MAX_NEW_TOKENS) \
+	  --max_examples $(MAX_EXAMPLES) \
+	  --top_k $(TOP_K_DOCS) \
+	  --entailment_mode $(ENTAILMENT_MODE) \
+	  --entailment_hf_model $(ENTAILMENT_HF_MODEL) \
+	  --entailment_openai_model $(ENTAILMENT_OPENAI_MODEL) \
+	  --support_threshold $(ENTAILMENT_THRESHOLD) \
+	  --workers $(WORKERS) \
+	  --rouge_threshold $(ROUGE_THRESHOLD) \
+	  --f1_evidence_threshold $(F1_EVIDENCE_THRESHOLD) \
+	  --max_aliases $(MAX_ALIASES_GOLDEN_ANS) \
+	  --retriever_kind $(RETRIEVER_KIND) \
+	  --dense_cache_dir $(CACHE_DIR) \
+	  --dense_batch_size $(DENSE_BATCH_SIZE) \
+	  --dense_store_dtype $(DENSE_STORE_DTYPE) \
+	  --dense_shard_size $(DENSE_SHARD_SIZE) \
+	  --dense_search_batch_docs $(DENSE_SEARCH_BATCH_DOCS) \
+	  --dense_search_device $(DENSE_SEARCH_DEVICE) \
+	  --seed $(SEED))
+
+$(HOTPOTQA_EXP_RAG_PKL): $(HOTPOTQA_JSONL) $(HOTPOTQA_CORPUS) | dirs
+	$(call RUN_GPU, scripts/offline/collect_crc_ready_rag.py \
+	  --dataset $(HOTPOTQA_JSONL) \
+	  --corpus  $(HOTPOTQA_CORPUS) \
+	  --output  $(HOTPOTQA_EXP_RAG_PKL) \
+	  --id_field $(ID_FIELD) \
+	  --checkpoint_path $(HOTPOTQA_EXP_RAG_PKL).ckpt.pkl \
+	  --checkpoint_every $(CHECKPOINT_EVERY) \
+	  --model_name $(EXP_MODEL) \
+	  --provider $(EXP_PROVIDER) \
+	  --openai_model $(EXP_OPENAI_MODEL) \
+	  --num_samples $(NUM_SAMPLES) \
+	  --temperature $(TEMPERATURE) \
+	  --top_p $(TOP_P) \
+	  --max_new_tokens $(MAX_NEW_TOKENS) \
+	  --max_examples $(MAX_EXAMPLES) \
+	  --top_k $(TOP_K_DOCS) \
+	  --entailment_mode $(ENTAILMENT_MODE) \
+	  --entailment_hf_model $(ENTAILMENT_HF_MODEL) \
+	  --entailment_openai_model $(ENTAILMENT_OPENAI_MODEL) \
+	  --support_threshold $(ENTAILMENT_THRESHOLD) \
+	  --workers $(WORKERS) \
+	  --rouge_threshold $(ROUGE_THRESHOLD) \
+	  --f1_evidence_threshold $(F1_EVIDENCE_THRESHOLD) \
+	  --max_aliases $(MAX_ALIASES_GOLDEN_ANS) \
+	  --retriever_kind $(RETRIEVER_KIND) \
+	  --dense_cache_dir $(CACHE_DIR) \
+	  --dense_batch_size $(DENSE_BATCH_SIZE) \
+	  --dense_store_dtype $(DENSE_STORE_DTYPE) \
+	  --dense_shard_size $(DENSE_SHARD_SIZE) \
+	  --dense_search_batch_docs $(DENSE_SEARCH_BATCH_DOCS) \
+	  --dense_search_device $(DENSE_SEARCH_DEVICE) \
+	  --seed $(SEED))
+
+hotpotqa_collect_crc_rag_cheap: $(HOTPOTQA_CHEAP_RAG_PKL)
+hotpotqa_collect_crc_rag_exp:   $(HOTPOTQA_EXP_RAG_PKL)
+hotpotqa_collect_crc_rag:       hotpotqa_collect_crc_rag_cheap hotpotqa_collect_crc_rag_exp
+
+hotpotqa_collect_crc_rag_parallel:
+	$(MAKE) -f $(THIS_MAKEFILE) -j$(MAKE_JOBS) hotpotqa_collect_crc_rag_cheap hotpotqa_collect_crc_rag_exp
+
+# ============================================================
+# 3.5) Split CAL/VAL
+# ============================================================
+
+$(HOTPOTQA_CHEAP_RAG_CAL_PKL) $(HOTPOTQA_CHEAP_RAG_VAL_PKL) \
+$(HOTPOTQA_EXP_RAG_CAL_PKL)   $(HOTPOTQA_EXP_RAG_VAL_PKL): \
+    $(HOTPOTQA_CHEAP_RAG_PKL) $(HOTPOTQA_EXP_RAG_PKL)
+	$(PYTHON) scripts/offline/split_crc_ready_rag.py \
+	  --cheap_in      $(HOTPOTQA_CHEAP_RAG_PKL) \
+	  --exp_in        $(HOTPOTQA_EXP_RAG_PKL) \
+	  --cheap_cal_out $(HOTPOTQA_CHEAP_RAG_CAL_PKL) \
+	  --cheap_val_out $(HOTPOTQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_cal_out   $(HOTPOTQA_EXP_RAG_CAL_PKL) \
+	  --exp_val_out   $(HOTPOTQA_EXP_RAG_VAL_PKL) \
+	  --val_fraction  0.2 \
+	  --seed          $(SEED)
+
+hotpotqa_split_crc_rag: \
+  $(HOTPOTQA_CHEAP_RAG_CAL_PKL) $(HOTPOTQA_CHEAP_RAG_VAL_PKL) \
+  $(HOTPOTQA_EXP_RAG_CAL_PKL)   $(HOTPOTQA_EXP_RAG_VAL_PKL)
+
+# ============================================================
+# 4) Decomposed CRC (retrieval + SE)
+# ============================================================
+
+$(HOTPOTQA_CHEAP_RAG_POL): $(HOTPOTQA_CHEAP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_from_su.py \
+	  --cheap_pickle $(HOTPOTQA_CHEAP_RAG_CAL_PKL) \
+	  --alpha_ret $(ALPHA_RET) \
+	  --alpha_se  $(ALPHA_SE) \
+	  --out_policy $(HOTPOTQA_CHEAP_RAG_POL)
+
+$(HOTPOTQA_EXP_RAG_POL): $(HOTPOTQA_EXP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_from_su.py \
+	  --cheap_pickle $(HOTPOTQA_EXP_RAG_CAL_PKL) \
+	  --alpha_ret $(ALPHA_RET) \
+	  --alpha_se  $(ALPHA_SE) \
+	  --out_policy $(HOTPOTQA_EXP_RAG_POL)
+
+hotpotqa_calibrate_rag_cheap: $(HOTPOTQA_CHEAP_RAG_POL)
+hotpotqa_calibrate_rag_exp:   $(HOTPOTQA_EXP_RAG_POL)
+hotpotqa_calibrate_rag:       hotpotqa_calibrate_rag_cheap hotpotqa_calibrate_rag_exp
+
+# ============================================================
+# 5) Retrieval-only CRC
+# ============================================================
+
+$(HOTPOTQA_CHEAP_RET_POL): $(HOTPOTQA_CHEAP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_retrieval_only.py \
+	  --crc_ready_pickle $(HOTPOTQA_CHEAP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_RET) \
+	  --out_policy $(HOTPOTQA_CHEAP_RET_POL)
+
+$(HOTPOTQA_EXP_RET_POL): $(HOTPOTQA_EXP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_retrieval_only.py \
+	  --crc_ready_pickle $(HOTPOTQA_EXP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_RET) \
+	  --out_policy $(HOTPOTQA_EXP_RET_POL)
+
+hotpotqa_calibrate_ret_cheap: $(HOTPOTQA_CHEAP_RET_POL)
+hotpotqa_calibrate_ret_exp:   $(HOTPOTQA_EXP_RET_POL)
+hotpotqa_calibrate_ret:       hotpotqa_calibrate_ret_cheap hotpotqa_calibrate_ret_exp
+
+# ============================================================
+# 5.1) SE-only CRC
+# ============================================================
+
+$(HOTPOTQA_CHEAP_SE_POL): $(HOTPOTQA_CHEAP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_se_only.py \
+	  --crc_ready_pickle $(HOTPOTQA_CHEAP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_SE) \
+	  --out_policy $(HOTPOTQA_CHEAP_SE_POL)
+
+$(HOTPOTQA_EXP_SE_POL): $(HOTPOTQA_EXP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_se_only.py \
+	  --crc_ready_pickle $(HOTPOTQA_EXP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_SE) \
+	  --out_policy $(HOTPOTQA_EXP_SE_POL)
+
+hotpotqa_calibrate_se_cheap: $(HOTPOTQA_CHEAP_SE_POL)
+hotpotqa_calibrate_se_exp:   $(HOTPOTQA_EXP_SE_POL)
+hotpotqa_calibrate_se:       hotpotqa_calibrate_se_cheap hotpotqa_calibrate_se_exp
+
+# ============================================================
+# 6) Sweep unified hyperparams
+# ============================================================
+
+$(HOTPOTQA_UNI_SWEEP_CSV): hotpotqa_split_crc_rag
+	$(PYTHON) scripts/offline/sweep_unified_hparams.py \
+	  --cheap_cal_pkl $(HOTPOTQA_CHEAP_RAG_CAL_PKL) \
+	  --exp_cal_pkl   $(HOTPOTQA_EXP_RAG_CAL_PKL) \
+	  --cheap_val_pkl $(HOTPOTQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_val_pkl   $(HOTPOTQA_EXP_RAG_VAL_PKL) \
+	  --alpha         $(ALPHA_UNI) \
+	  --out_csv       $(HOTPOTQA_UNI_SWEEP_CSV)
+
+hotpotqa_sweep_unified_hparams: $(HOTPOTQA_UNI_SWEEP_CSV)
+
+# ============================================================
+# 7) Unified C-RAG policy
+# ============================================================
+
+$(HOTPOTQA_CHEAP_UNI_POL): $(HOTPOTQA_CHEAP_RAG_CAL_PKL) $(HOTPOTQA_UNI_SWEEP_CSV)
+	$(PYTHON) scripts/offline/calibrate_crag_unified.py \
+	  --crc_ready_pickle $(HOTPOTQA_CHEAP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_UNI) \
+	  --lambda_ret $(LAMBDA_RET) \
+	  --lambda_se $(LAMBDA_SE) \
+	  --se_quantile $(SE_QUANTILE) \
+	  --out_policy $(HOTPOTQA_CHEAP_UNI_POL)
+
+$(HOTPOTQA_EXP_UNI_POL): $(HOTPOTQA_EXP_RAG_CAL_PKL) $(HOTPOTQA_UNI_SWEEP_CSV)
+	$(PYTHON) scripts/offline/calibrate_crag_unified.py \
+	  --crc_ready_pickle $(HOTPOTQA_EXP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_UNI) \
+	  --lambda_ret $(LAMBDA_RET) \
+	  --lambda_se $(LAMBDA_SE) \
+	  --se_quantile $(SE_QUANTILE) \
+	  --out_policy $(HOTPOTQA_EXP_UNI_POL)
+
+hotpotqa_calibrate_crag_unified: $(HOTPOTQA_CHEAP_UNI_POL) $(HOTPOTQA_EXP_UNI_POL)
+
+# ============================================================
+# 8) Evals (multi-tier, aligned with eval_policy.py)
+# ============================================================
+
+hotpotqa_eval_always_cheap: hotpotqa_split_crc_rag
+	$(PYTHON) scripts/offline/eval_always_ship.py --pkl $(HOTPOTQA_CHEAP_RAG_VAL_PKL) --label "cheap_rag_always_ship"
+
+hotpotqa_eval_always_exp: hotpotqa_split_crc_rag
+	$(PYTHON) scripts/offline/eval_always_ship.py --pkl $(HOTPOTQA_EXP_RAG_VAL_PKL) --label "exp_rag_always_ship"
+
+hotpotqa_eval_ret_baseline: hotpotqa_calibrate_ret hotpotqa_split_crc_rag
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(HOTPOTQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(HOTPOTQA_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(HOTPOTQA_CHEAP_RET_POL) \
+	  --exp_policy   $(HOTPOTQA_EXP_RET_POL) \
+	  --pretty
+
+hotpotqa_eval_se_baseline: hotpotqa_calibrate_se hotpotqa_split_crc_rag
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(HOTPOTQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(HOTPOTQA_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(HOTPOTQA_CHEAP_SE_POL) \
+	  --exp_policy   $(HOTPOTQA_EXP_SE_POL) \
+	  --pretty
+
+hotpotqa_eval_se_heuristic: hotpotqa_split_crc_rag
+	mkdir -p $(HOTPOTQA_PLOTS_DIR)
+	$(PYTHON) scripts/offline/eval_se_gating_no_crc.py \
+	  --cheap_pkl $(HOTPOTQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(HOTPOTQA_EXP_RAG_VAL_PKL) \
+	  --alpha     $(ALPHA_SE) \
+	  --plot_prefix $(HOTPOTQA_PLOTS_DIR)/hotpotqa
+
+hotpotqa_eval_rag_crc: hotpotqa_calibrate_rag hotpotqa_split_crc_rag
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(HOTPOTQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(HOTPOTQA_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(HOTPOTQA_CHEAP_RAG_POL) \
+	  --exp_policy   $(HOTPOTQA_EXP_RAG_POL) \
+	  --pretty
+
+hotpotqa_eval_crag_unified: hotpotqa_calibrate_crag_unified hotpotqa_split_crc_rag
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(HOTPOTQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(HOTPOTQA_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(HOTPOTQA_CHEAP_UNI_POL) \
+	  --exp_policy   $(HOTPOTQA_EXP_UNI_POL) \
+	  --pretty
+
+# Convenience: run all evals/plots/metrics in one go
+hotpotqa_eval_all: \
+  hotpotqa_eval_always_cheap hotpotqa_eval_always_exp \
+  hotpotqa_eval_ret_baseline hotpotqa_eval_se_baseline hotpotqa_eval_se_heuristic \
+  hotpotqa_eval_rag_crc hotpotqa_eval_crag_unified \
+  hotpotqa_retrieval_metrics hotpotqa_aggregate_telemetry
+
+# Eval-only convenience target (no build/split/calibrate deps).
+# Use when PKLs/policies already exist in RAG_CRC_DIR.
+hotpotqa_eval_all_existing:
+	$(PYTHON) scripts/offline/eval_always_ship.py --pkl $(HOTPOTQA_CHEAP_RAG_VAL_PKL) --label "cheap_rag_always_ship"
+	$(PYTHON) scripts/offline/eval_always_ship.py --pkl $(HOTPOTQA_EXP_RAG_VAL_PKL) --label "exp_rag_always_ship"
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(HOTPOTQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(HOTPOTQA_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(HOTPOTQA_CHEAP_RET_POL) \
+	  --exp_policy   $(HOTPOTQA_EXP_RET_POL) \
+	  --pretty
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(HOTPOTQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(HOTPOTQA_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(HOTPOTQA_CHEAP_SE_POL) \
+	  --exp_policy   $(HOTPOTQA_EXP_SE_POL) \
+	  --pretty
+	mkdir -p $(HOTPOTQA_PLOTS_DIR)
+	$(PYTHON) scripts/offline/eval_se_gating_no_crc.py \
+	  --cheap_pkl $(HOTPOTQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(HOTPOTQA_EXP_RAG_VAL_PKL) \
+	  --alpha     $(ALPHA_SE) \
+	  --plot_prefix $(HOTPOTQA_PLOTS_DIR)/hotpotqa
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(HOTPOTQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(HOTPOTQA_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(HOTPOTQA_CHEAP_RAG_POL) \
+	  --exp_policy   $(HOTPOTQA_EXP_RAG_POL) \
+	  --pretty
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(HOTPOTQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(HOTPOTQA_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(HOTPOTQA_CHEAP_UNI_POL) \
+	  --exp_policy   $(HOTPOTQA_EXP_UNI_POL) \
+	  --pretty
+	$(PYTHON) scripts/offline/retrieval_metrics.py \
+	  --cheap_pkl $(HOTPOTQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(HOTPOTQA_EXP_RAG_VAL_PKL) \
+	  --plot_prefix $(HOTPOTQA_PLOTS_DIR)/hotpotqa
+	@if [ -f "$(HOTPOTQA_TELEMETRY)" ]; then \
+	  $(PYTHON) scripts/online/aggregate_telemetry.py --telemetry_path "$(HOTPOTQA_TELEMETRY)"; \
+	else \
+	  echo "[hotpotqa_aggregate_telemetry] skip: no telemetry file at $(HOTPOTQA_TELEMETRY)"; \
+	fi
+
+hotpotqa_retrieval_metrics: hotpotqa_split_crc_rag
+	mkdir -p $(HOTPOTQA_PLOTS_DIR)
+	$(PYTHON) scripts/offline/retrieval_metrics.py \
+	  --cheap_pkl $(HOTPOTQA_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(HOTPOTQA_EXP_RAG_VAL_PKL) \
+	  --plot_prefix $(HOTPOTQA_PLOTS_DIR)/hotpotqa
+
+hotpotqa_aggregate_telemetry:
+	@if [ -f "$(HOTPOTQA_TELEMETRY)" ]; then \
+	  $(PYTHON) scripts/online/aggregate_telemetry.py --telemetry_path "$(HOTPOTQA_TELEMETRY)"; \
+	else \
+	  echo "[hotpotqa_aggregate_telemetry] skip: no telemetry file at $(HOTPOTQA_TELEMETRY)"; \
+	fi
+
+
+# ============================================================
+# 9) Full pipelines
+# ============================================================
+
+hotpotqa_full_offline_with_data_load: \
+  dirs hotpotqa_from_hf hotpotqa_build_corpus \
+  hotpotqa_collect_crc_rag_parallel hotpotqa_split_crc_rag \
+  hotpotqa_calibrate_rag hotpotqa_calibrate_ret hotpotqa_calibrate_se \
+  hotpotqa_sweep_unified_hparams hotpotqa_calibrate_crag_unified \
+  hotpotqa_eval_always_cheap hotpotqa_eval_always_exp \
+  hotpotqa_eval_ret_baseline hotpotqa_eval_se_baseline hotpotqa_eval_se_heuristic \
+  hotpotqa_eval_rag_crc hotpotqa_eval_crag_unified \
+  hotpotqa_retrieval_metrics hotpotqa_aggregate_telemetry
+	@echo "=== Finished HotpotQA full offline pipeline (with data load) ==="
+
+hotpotqa_full_offline: \
+  dirs hotpotqa_collect_crc_rag_parallel hotpotqa_split_crc_rag \
+  hotpotqa_calibrate_rag hotpotqa_calibrate_ret hotpotqa_calibrate_se \
+  hotpotqa_sweep_unified_hparams hotpotqa_calibrate_crag_unified \
+  hotpotqa_eval_always_cheap hotpotqa_eval_always_exp \
+  hotpotqa_eval_ret_baseline hotpotqa_eval_se_baseline hotpotqa_eval_se_heuristic \
+  hotpotqa_eval_rag_crc hotpotqa_eval_crag_unified \
+  hotpotqa_retrieval_metrics hotpotqa_aggregate_telemetry
+	@echo "=== Finished HotpotQA full offline pipeline ==="
+
+all: hotpotqa_calibrate_rag

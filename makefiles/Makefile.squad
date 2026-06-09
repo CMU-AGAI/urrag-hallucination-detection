@@ -1,0 +1,545 @@
+# ============================
+# Makefile.squad
+# Correct main setup:
+#   - SQuAD main = closed-domain retrieval over SQuAD contexts
+#   - Wiki = optional stress test only
+# ============================
+
+PYTHON ?= python3
+GPU_ID ?= 0
+RUN_TS := $(shell date +"%Y%m%d-%H%M%S")
+export RUN_TS
+
+WORKERS ?= 4
+MAKE_JOBS ?= 2
+SEED ?= 0
+
+THIS_MAKEFILE := $(lastword $(MAKEFILE_LIST))
+
+# ------------ Directories ------------
+
+DATA_DIR        := data
+RAW_DIR         := $(DATA_DIR)/raw
+CORPUS_DIR      := $(DATA_DIR)/corpus
+PROC_DIR        := $(DATA_DIR)/processed
+
+EXP_DIR         := experiments
+SQUAD_DIR       := $(EXP_DIR)/squad
+RAG_CRC_DIR= unified_rag_20260412-224925_seed0_a0.20_lr1.0_ls1.0_q0.8.dpr_cluster_hfopenai_squad_main_0412_u0
+
+# ------------ Dataset config / paths ------------
+
+SQUAD_CFG          := configs/datasets/squad_cal.json
+SQUAD_JSONL        := $(RAW_DIR)/squad_cal.jsonl
+
+# Main SQuAD corpus: aligned to evaluation JSONL / validation split contexts
+SQUAD_CORPUS_TXT   := $(CORPUS_DIR)/squad_evidence_val.txt
+SQUAD_CORPUS_JSONL := $(CORPUS_DIR)/squad_evidence_val.jsonl
+SQUAD_CORPUS       := $(SQUAD_CORPUS_TXT)
+SQUAD_CORPUS_SPLITS ?= validation
+
+# Optional wiki stress-test corpus
+SQUAD_WIKI_CORPUS_TXT ?= $(CORPUS_DIR)/wiki_passages.txt
+SQUAD_WIKI_MAX_PASSAGES ?= 200000
+
+ID_FIELD ?= id
+CHECKPOINT_EVERY ?= 300
+
+# ------------ CRC artefacts (RAG) ------------
+
+SQUAD_CHEAP_RAG_PKL      = $(RAG_CRC_DIR)/cheap_rag_crc.pkl
+SQUAD_EXP_RAG_PKL        = $(RAG_CRC_DIR)/exp_rag_crc.pkl
+
+SQUAD_CHEAP_RAG_CAL_PKL  = $(RAG_CRC_DIR)/cheap_rag_crc_cal.pkl
+SQUAD_CHEAP_RAG_VAL_PKL  = $(RAG_CRC_DIR)/cheap_rag_crc_val.pkl
+SQUAD_EXP_RAG_CAL_PKL    = $(RAG_CRC_DIR)/exp_rag_crc_cal.pkl
+SQUAD_EXP_RAG_VAL_PKL    = $(RAG_CRC_DIR)/exp_rag_crc_val.pkl
+
+SQUAD_CHEAP_RAG_POL = $(RAG_CRC_DIR)/cheap_policy_rag.json
+SQUAD_EXP_RAG_POL   = $(RAG_CRC_DIR)/exp_policy_rag.json
+
+SQUAD_CHEAP_RET_POL = $(RAG_CRC_DIR)/cheap_policy_ret.json
+SQUAD_EXP_RET_POL   = $(RAG_CRC_DIR)/exp_policy_ret.json
+
+SQUAD_CHEAP_SE_POL = $(RAG_CRC_DIR)/cheap_policy_se.json
+SQUAD_EXP_SE_POL   = $(RAG_CRC_DIR)/exp_policy_se.json
+
+SQUAD_CHEAP_UNI_POL = $(RAG_CRC_DIR)/cheap_crag_unified.json
+SQUAD_EXP_UNI_POL   = $(RAG_CRC_DIR)/exp_crag_unified.json
+
+SQUAD_UNI_SWEEP_CSV = $(RAG_CRC_DIR)/unified_sweep.csv
+SQUAD_PLOTS_DIR = $(RAG_CRC_DIR)/plots
+
+# ------------ Models & risk ------------
+
+CHEAP_MODEL ?= mistralai/Mistral-7B-Instruct-v0.3
+EXP_MODEL   ?= microsoft/phi-2
+
+CHEAP_PROVIDER ?= openai
+EXP_PROVIDER   ?= openai
+
+CHEAP_OPENAI_MODEL ?= gpt-4o-mini
+EXP_OPENAI_MODEL   ?= gpt-4.1-mini
+
+ALPHA_RET ?= 0.20
+ALPHA_SE  ?= 0.20
+ALPHA_UNI ?= 0.20
+
+LAMBDA_RET  ?= 1.0
+LAMBDA_SE   ?= 1.0
+SE_QUANTILE ?= 0.8
+
+MAX_EXAMPLES    ?= 500
+NUM_SAMPLES     ?= 8
+TEMPERATURE     ?= 1.0
+TOP_P           ?= 0.95
+MAX_NEW_TOKENS  ?= 64
+ROUGE_THRESHOLD ?= 0.20
+F1_EVIDENCE_THRESHOLD ?= 0.30
+MAX_ALIASES_GOLDEN_ANS ?= 10
+
+TOP_K_DOCS ?= 5
+
+RETRIEVER_KIND ?= dpr
+DENSE_CACHE_DIR ?= $(CORPUS_DIR)/cache_squad_$(RETRIEVER_KIND)
+DENSE_BATCH_SIZE ?= 16
+DENSE_STORE_DTYPE ?= fp32
+DENSE_SHARD_SIZE ?= 100000
+DENSE_SEARCH_BATCH_DOCS ?= 50000
+DENSE_SEARCH_DEVICE ?= auto
+SKIP_RETRIEVER_WARMUP ?= 1
+RETRIEVER_WARMUP_OUTPUT ?= /tmp/squad_retriever_index_build.pkl
+
+ENTAILMENT_MODE         ?= hf
+ENTAILMENT_HF_MODEL     ?= microsoft/deberta-v2-xlarge-mnli
+ENTAILMENT_OPENAI_MODEL ?= gpt-4.1-mini
+ENTAILMENT_THRESHOLD    ?= 0.4
+
+SQUAD_TELEMETRY := $(SQUAD_DIR)/logs/telemetry.jsonl
+
+define RUN_GPU
+CUDA_VISIBLE_DEVICES=$(GPU_ID) $(PYTHON) $(1)
+endef
+
+.PHONY: all dirs \
+        squad_from_hf squad_build_corpus squad_build_wiki_corpus \
+        squad_collect_crc_rag_cheap squad_collect_crc_rag_exp squad_collect_crc_rag squad_collect_crc_rag_parallel \
+        squad_split_crc_rag \
+        squad_calibrate_rag_cheap squad_calibrate_rag_exp squad_calibrate_rag \
+        squad_calibrate_ret_cheap squad_calibrate_ret_exp squad_calibrate_ret \
+        squad_calibrate_se_cheap squad_calibrate_se_exp squad_calibrate_se \
+        squad_sweep_unified_hparams squad_calibrate_crag_unified \
+        squad_eval_always_cheap squad_eval_always_exp \
+        squad_eval_ret_baseline squad_eval_se_baseline squad_eval_se_heuristic \
+        squad_eval_rag_crc squad_eval_crag_unified \
+        squad_eval_all_from_existing \
+        squad_retrieval_metrics squad_aggregate_telemetry \
+        squad_full_offline squad_full_offline_with_data_load \
+        squad_wiki_stress_test squad_build_dense_index squad_build_retriever_index squad_prepare_retriever_index
+
+dirs:
+	mkdir -p $(RAW_DIR) $(CORPUS_DIR) $(PROC_DIR)
+	mkdir -p $(SQUAD_DIR) $(RAG_CRC_DIR)
+	mkdir -p $(SQUAD_DIR)/logs
+
+# ------------ Data load ------------
+
+$(SQUAD_JSONL): $(SQUAD_CFG) | dirs
+	$(PYTHON) scripts/offline/hf_to_jsonl.py \
+	  --config $(SQUAD_CFG) \
+	  --out $(SQUAD_JSONL)
+
+squad_from_hf: $(SQUAD_JSONL)
+
+# Main SQuAD corpus: build only the contexts aligned to the evaluated JSONL ids
+$(SQUAD_CORPUS_JSONL) $(SQUAD_CORPUS_TXT): $(SQUAD_JSONL) | dirs
+	$(PYTHON) scripts/online/build_squad_corpus.py \
+	  --qa_jsonl $(SQUAD_JSONL) \
+	  --id_field $(ID_FIELD) \
+	  --out_jsonl $(SQUAD_CORPUS_JSONL) \
+	  --out_txt $(SQUAD_CORPUS_TXT)
+
+squad_build_corpus: $(SQUAD_CORPUS_TXT) $(SQUAD_CORPUS_JSONL)
+
+# Optional wiki corpus for stress test only
+squad_build_wiki_corpus: | dirs
+	$(PYTHON) scripts/online/download_wiki_dpr_passages.py \
+	  --out_txt $(SQUAD_WIKI_CORPUS_TXT) \
+	  --include_title \
+	  --streaming \
+	  --max_passages $(SQUAD_WIKI_MAX_PASSAGES) \
+	  --write_meta
+
+# ------------ Collect CRC-ready RAG data ------------
+
+$(SQUAD_CHEAP_RAG_PKL): $(SQUAD_JSONL) $(SQUAD_CORPUS) | dirs
+	$(call RUN_GPU, scripts/offline/collect_crc_ready_rag.py \
+	  --dataset $(SQUAD_JSONL) \
+	  --corpus  $(SQUAD_CORPUS) \
+	  --output  $(SQUAD_CHEAP_RAG_PKL) \
+	  --id_field $(ID_FIELD) \
+	  --checkpoint_path $(SQUAD_CHEAP_RAG_PKL).ckpt.pkl \
+	  --checkpoint_every $(CHECKPOINT_EVERY) \
+	  --model_name $(CHEAP_MODEL) \
+	  --provider $(CHEAP_PROVIDER) \
+	  --openai_model $(CHEAP_OPENAI_MODEL) \
+	  --num_samples $(NUM_SAMPLES) \
+	  --temperature $(TEMPERATURE) \
+	  --top_p $(TOP_P) \
+	  --max_new_tokens $(MAX_NEW_TOKENS) \
+	  --max_examples $(MAX_EXAMPLES) \
+	  --top_k $(TOP_K_DOCS) \
+	  --entailment_mode $(ENTAILMENT_MODE) \
+	  --entailment_hf_model $(ENTAILMENT_HF_MODEL) \
+	  --entailment_openai_model $(ENTAILMENT_OPENAI_MODEL) \
+	  --support_threshold $(ENTAILMENT_THRESHOLD) \
+	  --workers $(WORKERS) \
+	  --rouge_threshold $(ROUGE_THRESHOLD) \
+	  --f1_evidence_threshold $(F1_EVIDENCE_THRESHOLD) \
+	  --max_aliases $(MAX_ALIASES_GOLDEN_ANS) \
+	  --retriever_kind $(RETRIEVER_KIND) \
+	  --dense_cache_dir $(DENSE_CACHE_DIR) \
+	  --dense_batch_size $(DENSE_BATCH_SIZE) \
+	  --dense_store_dtype $(DENSE_STORE_DTYPE) \
+	  --dense_shard_size $(DENSE_SHARD_SIZE) \
+	  --dense_search_batch_docs $(DENSE_SEARCH_BATCH_DOCS) \
+	  --dense_search_device $(DENSE_SEARCH_DEVICE) \
+	  --seed $(SEED))
+
+$(SQUAD_EXP_RAG_PKL): $(SQUAD_JSONL) $(SQUAD_CORPUS) | dirs
+	$(call RUN_GPU, scripts/offline/collect_crc_ready_rag.py \
+	  --dataset $(SQUAD_JSONL) \
+	  --corpus  $(SQUAD_CORPUS) \
+	  --output  $(SQUAD_EXP_RAG_PKL) \
+	  --id_field $(ID_FIELD) \
+	  --checkpoint_path $(SQUAD_EXP_RAG_PKL).ckpt.pkl \
+	  --checkpoint_every $(CHECKPOINT_EVERY) \
+	  --model_name $(EXP_MODEL) \
+	  --provider $(EXP_PROVIDER) \
+	  --openai_model $(EXP_OPENAI_MODEL) \
+	  --num_samples $(NUM_SAMPLES) \
+	  --temperature $(TEMPERATURE) \
+	  --top_p $(TOP_P) \
+	  --max_new_tokens $(MAX_NEW_TOKENS) \
+	  --max_examples $(MAX_EXAMPLES) \
+	  --top_k $(TOP_K_DOCS) \
+	  --entailment_mode $(ENTAILMENT_MODE) \
+	  --entailment_hf_model $(ENTAILMENT_HF_MODEL) \
+	  --entailment_openai_model $(ENTAILMENT_OPENAI_MODEL) \
+	  --support_threshold $(ENTAILMENT_THRESHOLD) \
+	  --workers $(WORKERS) \
+	  --rouge_threshold $(ROUGE_THRESHOLD) \
+	  --f1_evidence_threshold $(F1_EVIDENCE_THRESHOLD) \
+	  --max_aliases $(MAX_ALIASES_GOLDEN_ANS) \
+	  --retriever_kind $(RETRIEVER_KIND) \
+	  --dense_cache_dir $(DENSE_CACHE_DIR) \
+	  --dense_batch_size $(DENSE_BATCH_SIZE) \
+	  --dense_store_dtype $(DENSE_STORE_DTYPE) \
+	  --dense_shard_size $(DENSE_SHARD_SIZE) \
+	  --dense_search_batch_docs $(DENSE_SEARCH_BATCH_DOCS) \
+	  --dense_search_device $(DENSE_SEARCH_DEVICE) \
+	  --seed $(SEED))
+
+squad_collect_crc_rag_cheap: $(SQUAD_CHEAP_RAG_PKL)
+squad_collect_crc_rag_exp:   $(SQUAD_EXP_RAG_PKL)
+squad_collect_crc_rag:       squad_collect_crc_rag_cheap squad_collect_crc_rag_exp
+
+squad_collect_crc_rag_parallel:
+	$(MAKE) -f $(THIS_MAKEFILE) -j$(MAKE_JOBS) squad_collect_crc_rag_cheap squad_collect_crc_rag_exp
+
+# Optional helper for prebuilding retriever index/cache.
+# Useful for dpr and bm25_lucene so later runs can skip warmup.
+squad_build_retriever_index: $(SQUAD_JSONL) $(SQUAD_CORPUS) | dirs
+	$(call RUN_GPU, scripts/offline/collect_crc_ready_rag.py \
+	  --dataset $(SQUAD_JSONL) \
+	  --corpus  $(SQUAD_CORPUS) \
+	  --output  $(RETRIEVER_WARMUP_OUTPUT) \
+	  --id_field $(ID_FIELD) \
+	  --model_name $(CHEAP_MODEL) \
+	  --provider $(CHEAP_PROVIDER) \
+	  --openai_model $(CHEAP_OPENAI_MODEL) \
+	  --num_samples 2 \
+	  --temperature $(TEMPERATURE) \
+	  --top_p $(TOP_P) \
+	  --max_new_tokens $(MAX_NEW_TOKENS) \
+	  --max_examples 10 \
+	  --top_k $(TOP_K_DOCS) \
+	  --entailment_mode $(ENTAILMENT_MODE) \
+	  --entailment_hf_model $(ENTAILMENT_HF_MODEL) \
+	  --entailment_openai_model $(ENTAILMENT_OPENAI_MODEL) \
+	  --support_threshold $(ENTAILMENT_THRESHOLD) \
+	  --workers 1 \
+	  --rouge_threshold $(ROUGE_THRESHOLD) \
+	  --f1_evidence_threshold $(F1_EVIDENCE_THRESHOLD) \
+	  --max_aliases $(MAX_ALIASES_GOLDEN_ANS) \
+	  --retriever_kind $(RETRIEVER_KIND) \
+	  --dense_cache_dir $(DENSE_CACHE_DIR) \
+	  --dense_batch_size $(DENSE_BATCH_SIZE) \
+	  --dense_store_dtype $(DENSE_STORE_DTYPE) \
+	  --dense_shard_size $(DENSE_SHARD_SIZE) \
+	  --dense_search_batch_docs $(DENSE_SEARCH_BATCH_DOCS) \
+	  --dense_search_device $(DENSE_SEARCH_DEVICE) \
+	  --seed $(SEED))
+
+# Backward-compatible alias.
+squad_build_dense_index: squad_build_retriever_index
+
+squad_prepare_retriever_index:
+ifeq ($(SKIP_RETRIEVER_WARMUP),1)
+	@echo "[squad_prepare_retriever_index] SKIP: SKIP_RETRIEVER_WARMUP=$(SKIP_RETRIEVER_WARMUP)"
+else
+	$(MAKE) -f $(THIS_MAKEFILE) squad_build_retriever_index \
+	  RETRIEVER_KIND=$(RETRIEVER_KIND) \
+	  DENSE_CACHE_DIR=$(DENSE_CACHE_DIR) \
+	  DENSE_BATCH_SIZE=$(DENSE_BATCH_SIZE) \
+	  DENSE_STORE_DTYPE=$(DENSE_STORE_DTYPE) \
+	  DENSE_SHARD_SIZE=$(DENSE_SHARD_SIZE) \
+	  DENSE_SEARCH_BATCH_DOCS=$(DENSE_SEARCH_BATCH_DOCS) \
+	  DENSE_SEARCH_DEVICE=$(DENSE_SEARCH_DEVICE) \
+	  RETRIEVER_WARMUP_OUTPUT=$(RETRIEVER_WARMUP_OUTPUT)
+endif
+
+# ------------ Split cal / val ------------
+
+$(SQUAD_CHEAP_RAG_CAL_PKL) $(SQUAD_CHEAP_RAG_VAL_PKL) \
+$(SQUAD_EXP_RAG_CAL_PKL)   $(SQUAD_EXP_RAG_VAL_PKL): \
+    $(SQUAD_CHEAP_RAG_PKL) $(SQUAD_EXP_RAG_PKL)
+	$(PYTHON) scripts/offline/split_crc_ready_rag.py \
+	  --cheap_in      $(SQUAD_CHEAP_RAG_PKL) \
+	  --exp_in        $(SQUAD_EXP_RAG_PKL) \
+	  --cheap_cal_out $(SQUAD_CHEAP_RAG_CAL_PKL) \
+	  --cheap_val_out $(SQUAD_CHEAP_RAG_VAL_PKL) \
+	  --exp_cal_out   $(SQUAD_EXP_RAG_CAL_PKL) \
+	  --exp_val_out   $(SQUAD_EXP_RAG_VAL_PKL) \
+	  --val_fraction  0.2 \
+	  --seed          $(SEED)
+
+squad_split_crc_rag: \
+  $(SQUAD_CHEAP_RAG_CAL_PKL) $(SQUAD_CHEAP_RAG_VAL_PKL) \
+  $(SQUAD_EXP_RAG_CAL_PKL)   $(SQUAD_EXP_RAG_VAL_PKL)
+
+# ------------ Calibration ------------
+
+$(SQUAD_CHEAP_RAG_POL): $(SQUAD_CHEAP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_from_su.py \
+	  --cheap_pickle $(SQUAD_CHEAP_RAG_CAL_PKL) \
+	  --alpha_ret $(ALPHA_RET) \
+	  --alpha_se  $(ALPHA_SE) \
+	  --out_policy $(SQUAD_CHEAP_RAG_POL)
+
+$(SQUAD_EXP_RAG_POL): $(SQUAD_EXP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_from_su.py \
+	  --cheap_pickle $(SQUAD_EXP_RAG_CAL_PKL) \
+	  --alpha_ret $(ALPHA_RET) \
+	  --alpha_se  $(ALPHA_SE) \
+	  --out_policy $(SQUAD_EXP_RAG_POL)
+
+squad_calibrate_rag_cheap: $(SQUAD_CHEAP_RAG_POL)
+squad_calibrate_rag_exp:   $(SQUAD_EXP_RAG_POL)
+squad_calibrate_rag:       squad_calibrate_rag_cheap squad_calibrate_rag_exp
+
+$(SQUAD_CHEAP_RET_POL): $(SQUAD_CHEAP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_retrieval_only.py \
+	  --crc_ready_pickle $(SQUAD_CHEAP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_RET) \
+	  --out_policy $(SQUAD_CHEAP_RET_POL)
+
+$(SQUAD_EXP_RET_POL): $(SQUAD_EXP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_retrieval_only.py \
+	  --crc_ready_pickle $(SQUAD_EXP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_RET) \
+	  --out_policy $(SQUAD_EXP_RET_POL)
+
+squad_calibrate_ret_cheap: $(SQUAD_CHEAP_RET_POL)
+squad_calibrate_ret_exp:   $(SQUAD_EXP_RET_POL)
+squad_calibrate_ret:       squad_calibrate_ret_cheap squad_calibrate_ret_exp
+
+$(SQUAD_CHEAP_SE_POL): $(SQUAD_CHEAP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_se_only.py \
+	  --crc_ready_pickle $(SQUAD_CHEAP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_SE) \
+	  --out_policy $(SQUAD_CHEAP_SE_POL)
+
+$(SQUAD_EXP_SE_POL): $(SQUAD_EXP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_se_only.py \
+	  --crc_ready_pickle $(SQUAD_EXP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_SE) \
+	  --out_policy $(SQUAD_EXP_SE_POL)
+
+squad_calibrate_se_cheap: $(SQUAD_CHEAP_SE_POL)
+squad_calibrate_se_exp:   $(SQUAD_EXP_SE_POL)
+squad_calibrate_se:       squad_calibrate_se_cheap squad_calibrate_se_exp
+
+$(SQUAD_UNI_SWEEP_CSV): squad_split_crc_rag
+	$(PYTHON) scripts/offline/sweep_unified_hparams.py \
+	  --cheap_cal_pkl $(SQUAD_CHEAP_RAG_CAL_PKL) \
+	  --exp_cal_pkl   $(SQUAD_EXP_RAG_CAL_PKL) \
+	  --cheap_val_pkl $(SQUAD_CHEAP_RAG_VAL_PKL) \
+	  --exp_val_pkl   $(SQUAD_EXP_RAG_VAL_PKL) \
+	  --alpha         $(ALPHA_UNI) \
+	  --out_csv       $(SQUAD_UNI_SWEEP_CSV)
+
+squad_sweep_unified_hparams: $(SQUAD_UNI_SWEEP_CSV)
+
+$(SQUAD_CHEAP_UNI_POL): $(SQUAD_CHEAP_RAG_CAL_PKL) $(SQUAD_UNI_SWEEP_CSV)
+	$(PYTHON) scripts/offline/calibrate_crag_unified.py \
+	  --crc_ready_pickle $(SQUAD_CHEAP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_UNI) \
+	  --lambda_ret $(LAMBDA_RET) \
+	  --lambda_se $(LAMBDA_SE) \
+	  --se_quantile $(SE_QUANTILE) \
+	  --out_policy $(SQUAD_CHEAP_UNI_POL)
+
+$(SQUAD_EXP_UNI_POL): $(SQUAD_EXP_RAG_CAL_PKL) $(SQUAD_UNI_SWEEP_CSV)
+	$(PYTHON) scripts/offline/calibrate_crag_unified.py \
+	  --crc_ready_pickle $(SQUAD_EXP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_UNI) \
+	  --lambda_ret $(LAMBDA_RET) \
+	  --lambda_se $(LAMBDA_SE) \
+	  --se_quantile $(SE_QUANTILE) \
+	  --out_policy $(SQUAD_EXP_UNI_POL)
+
+squad_calibrate_crag_unified: $(SQUAD_CHEAP_UNI_POL) $(SQUAD_EXP_UNI_POL)
+
+# ------------ Evaluation ------------
+
+squad_eval_always_cheap: squad_split_crc_rag
+	$(PYTHON) scripts/offline/eval_always_ship.py --pkl $(SQUAD_CHEAP_RAG_VAL_PKL) --label "squad_cheap_always_ship"
+
+squad_eval_always_exp: squad_split_crc_rag
+	$(PYTHON) scripts/offline/eval_always_ship.py --pkl $(SQUAD_EXP_RAG_VAL_PKL) --label "squad_exp_always_ship"
+
+squad_eval_ret_baseline: squad_calibrate_ret squad_split_crc_rag
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(SQUAD_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(SQUAD_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(SQUAD_CHEAP_RET_POL) \
+	  --exp_policy   $(SQUAD_EXP_RET_POL) \
+	  --pretty
+
+squad_eval_se_baseline: squad_calibrate_se squad_split_crc_rag
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(SQUAD_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(SQUAD_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(SQUAD_CHEAP_SE_POL) \
+	  --exp_policy   $(SQUAD_EXP_SE_POL) \
+	  --pretty
+
+squad_eval_se_heuristic: squad_split_crc_rag
+	mkdir -p $(SQUAD_PLOTS_DIR)
+	$(PYTHON) scripts/offline/eval_se_gating_no_crc.py \
+	  --cheap_pkl $(SQUAD_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(SQUAD_EXP_RAG_VAL_PKL) \
+	  --alpha     $(ALPHA_SE) \
+	  --plot_prefix $(SQUAD_PLOTS_DIR)/squad
+
+squad_eval_rag_crc: squad_calibrate_rag squad_split_crc_rag
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(SQUAD_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(SQUAD_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(SQUAD_CHEAP_RAG_POL) \
+	  --exp_policy   $(SQUAD_EXP_RAG_POL) \
+	  --pretty
+
+squad_eval_crag_unified: squad_calibrate_crag_unified squad_split_crc_rag
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(SQUAD_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(SQUAD_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(SQUAD_CHEAP_UNI_POL) \
+	  --exp_policy   $(SQUAD_EXP_UNI_POL) \
+	  --pretty
+
+squad_retrieval_metrics: squad_split_crc_rag
+	mkdir -p $(SQUAD_PLOTS_DIR)
+	$(PYTHON) scripts/offline/retrieval_metrics.py \
+	  --cheap_pkl $(SQUAD_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(SQUAD_EXP_RAG_VAL_PKL) \
+	  --plot_prefix $(SQUAD_PLOTS_DIR)/squad
+
+squad_aggregate_telemetry:
+	@if [ -f "$(SQUAD_TELEMETRY)" ]; then \
+	  $(PYTHON) scripts/online/aggregate_telemetry.py --telemetry_path $(SQUAD_TELEMETRY); \
+	else \
+	  echo "[squad_aggregate_telemetry] SKIP: missing $(SQUAD_TELEMETRY)"; \
+	fi
+
+squad_eval_all_from_existing:
+	@test -f "$(SQUAD_CHEAP_RAG_VAL_PKL)" || (echo "Missing $(SQUAD_CHEAP_RAG_VAL_PKL)" && exit 1)
+	@test -f "$(SQUAD_EXP_RAG_VAL_PKL)" || (echo "Missing $(SQUAD_EXP_RAG_VAL_PKL)" && exit 1)
+	@test -f "$(SQUAD_CHEAP_RET_POL)" || (echo "Missing $(SQUAD_CHEAP_RET_POL)" && exit 1)
+	@test -f "$(SQUAD_EXP_RET_POL)" || (echo "Missing $(SQUAD_EXP_RET_POL)" && exit 1)
+	@test -f "$(SQUAD_CHEAP_SE_POL)" || (echo "Missing $(SQUAD_CHEAP_SE_POL)" && exit 1)
+	@test -f "$(SQUAD_EXP_SE_POL)" || (echo "Missing $(SQUAD_EXP_SE_POL)" && exit 1)
+	@test -f "$(SQUAD_CHEAP_RAG_POL)" || (echo "Missing $(SQUAD_CHEAP_RAG_POL)" && exit 1)
+	@test -f "$(SQUAD_EXP_RAG_POL)" || (echo "Missing $(SQUAD_EXP_RAG_POL)" && exit 1)
+	@test -f "$(SQUAD_CHEAP_UNI_POL)" || (echo "Missing $(SQUAD_CHEAP_UNI_POL)" && exit 1)
+	@test -f "$(SQUAD_EXP_UNI_POL)" || (echo "Missing $(SQUAD_EXP_UNI_POL)" && exit 1)
+	mkdir -p $(SQUAD_PLOTS_DIR)
+	$(PYTHON) scripts/offline/eval_always_ship.py --pkl $(SQUAD_CHEAP_RAG_VAL_PKL) --label "squad_cheap_always_ship"
+	$(PYTHON) scripts/offline/eval_always_ship.py --pkl $(SQUAD_EXP_RAG_VAL_PKL) --label "squad_exp_always_ship"
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(SQUAD_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(SQUAD_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(SQUAD_CHEAP_RET_POL) \
+	  --exp_policy   $(SQUAD_EXP_RET_POL) \
+	  --pretty
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(SQUAD_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(SQUAD_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(SQUAD_CHEAP_SE_POL) \
+	  --exp_policy   $(SQUAD_EXP_SE_POL) \
+	  --pretty
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(SQUAD_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(SQUAD_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(SQUAD_CHEAP_RAG_POL) \
+	  --exp_policy   $(SQUAD_EXP_RAG_POL) \
+	  --pretty
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(SQUAD_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(SQUAD_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(SQUAD_CHEAP_UNI_POL) \
+	  --exp_policy   $(SQUAD_EXP_UNI_POL) \
+	  --pretty
+	$(PYTHON) scripts/offline/eval_se_gating_no_crc.py \
+	  --cheap_pkl $(SQUAD_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(SQUAD_EXP_RAG_VAL_PKL) \
+	  --alpha     $(ALPHA_SE) \
+	  --plot_prefix $(SQUAD_PLOTS_DIR)/squad
+	$(PYTHON) scripts/offline/retrieval_metrics.py \
+	  --cheap_pkl $(SQUAD_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(SQUAD_EXP_RAG_VAL_PKL) \
+	  --plot_prefix $(SQUAD_PLOTS_DIR)/squad
+	@if [ -f "$(SQUAD_TELEMETRY)" ]; then \
+	  $(PYTHON) scripts/online/aggregate_telemetry.py --telemetry_path $(SQUAD_TELEMETRY); \
+	else \
+	  echo "[squad_aggregate_telemetry] SKIP: missing $(SQUAD_TELEMETRY)"; \
+	fi
+	@echo "=== Finished SQuAD eval suite from existing artifacts ==="
+
+# ------------ Main pipelines ------------
+
+# Main correct SQuAD experiment
+squad_full_offline_with_data_load: \
+  squad_collect_crc_rag_parallel squad_split_crc_rag \
+  squad_calibrate_rag squad_calibrate_ret squad_calibrate_se \
+  squad_sweep_unified_hparams squad_calibrate_crag_unified \
+  squad_eval_always_cheap squad_eval_always_exp \
+  squad_eval_ret_baseline squad_eval_se_baseline squad_eval_se_heuristic \
+  squad_eval_rag_crc squad_eval_crag_unified \
+  squad_retrieval_metrics squad_aggregate_telemetry
+	@echo "=== Finished SQuAD closed-domain offline pipeline ==="
+
+# Backward-compatible alias
+squad_full_offline: squad_full_offline_with_data_load
+	@echo "=== Finished SQuAD closed-domain offline pipeline ==="
+
+# Optional non-standard wiki stress test
+squad_wiki_stress_test:
+	$(MAKE) -f $(THIS_MAKEFILE) squad_full_offline_with_data_load \
+	  SQUAD_CORPUS_TXT=$(SQUAD_WIKI_CORPUS_TXT) \
+	  SQUAD_CORPUS=$(SQUAD_WIKI_CORPUS_TXT) \
+	  DENSE_CACHE_DIR=$(CORPUS_DIR)/cache_squad_wiki_$(RETRIEVER_KIND) \
+	  RETRIEVER_KIND=$(RETRIEVER_KIND)
+
+all: squad_calibrate_rag

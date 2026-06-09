@@ -1,0 +1,75 @@
+# Python environments
+.venv/
+venv/
+env/
+.python-version
+.riskrag/
+
+# Python caches
+__pycache__/
+*.py[cod]
+
+# Build and packaging
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Editors and OS files
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Test and tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.ipynb_checkpoints/
+
+# Local data, experiment outputs, and paper-scale artifacts
+/data/
+/experiments/
+/results/
+/logs/
+/runs/
+/backup_audit_nq_swap/
+/wandb/
+/lightning_logs/
+/run_export_full/
+
+# Model/checkpoint/cache artifacts
+/.hf/
+**/.hf/
+.cache/
+.huggingface/
+hf_cache/
+/datasets/
+transformers_cache/
+checkpoints/
+*.pkl
+*.pt
+*.pth
+*.bin
+*.ckpt
+
+# Runtime outputs
+*.log
+*.out
+*.tmp
+telemetry_*.json
+telemetry_*.jsonl
+
+# Paper/editor debris
+*.bak
+*.bak_*
+* (1).tex
+main_april_23.pdf
+ref.bib
+refs.bib.autogen.bak*
+
+# Local-only scratch directories
+ur-rag/

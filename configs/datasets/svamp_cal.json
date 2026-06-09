@@ -1,0 +1,8 @@
+{
+  "dataset": "svamp",
+  "split": "test",
+  "q_fields": "Body,Question",
+  "q_join": "\n",
+  "a_field": "Answer",
+  "id_field": "ID"
+}

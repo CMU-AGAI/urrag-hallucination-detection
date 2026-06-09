@@ -1,0 +1,8 @@
+{
+  "dataset": "nq_open",
+  "split": "train+validation",
+  "q_field": "question",
+  "a_field": "answer",
+  "append_qmark": true,
+  "id_hash": true
+}

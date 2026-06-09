@@ -1,0 +1,438 @@
+# ============================
+# Makefile.nqopen (NQ-open)
+# ============================
+#
+# IMPORTANT:
+# - NQ-open does NOT ship an evidence corpus in HF.
+# - You must provide a corpus text file (one passage per line).
+#   Default: data/corpus/wiki_passages.txt
+#
+# Example:
+#   make nqopen_full_offline_with_data_load \
+#     NQOPEN_CORPUS_TXT=data/corpus/wiki_passages.txt \
+#     RETRIEVER_KIND=bm25_lucene
+#
+# To generate a Wikipedia passages corpus via HF (large; start small):
+#   python scripts/online/download_wiki_dpr_passages.py \
+#     --out_txt data/corpus/wiki_passages.txt --include_title --streaming --max_passages 200000 --write_meta
+
+PYTHON ?= python
+GPU_ID ?= 0
+PYTHONPATH ?= .
+RUN_TS := $(shell date +"%Y%m%d-%H%M%S")
+export RUN_TS
+
+# ------------ HF cache (recommended for reproducibility) ------------
+HF_HOME ?= $(CURDIR)/.hf
+HF_DATASETS_CACHE ?= $(HF_HOME)/datasets
+HF_OFFLINE ?= 0
+
+WORKERS ?= 4
+MAKE_JOBS ?= 2
+SEED ?= 0
+
+THIS_MAKEFILE := $(lastword $(MAKEFILE_LIST))
+
+# ------------ Directories ------------
+
+DATA_DIR        := data
+RAW_DIR         := $(DATA_DIR)/raw
+CORPUS_DIR      := $(DATA_DIR)/corpus
+PROC_DIR        := $(DATA_DIR)/processed
+
+EXP_DIR         := experiments
+NQOPEN_DIR      := $(EXP_DIR)/nq_open
+RAG_CRC_DIR ?= $(NQOPEN_DIR)/unified_rag_$(RUN_TS)_seed$(SEED)_a$(ALPHA_UNI)_$(RETRIEVER_KIND)
+
+# ------------ Dataset config / paths ------------
+
+NQOPEN_CFG    := configs/datasets/nq_open_su.json
+NQOPEN_JSONL  := $(RAW_DIR)/nq_open_cal.jsonl
+
+# You MUST provide a corpus file (one passage per line). See note above.
+NQOPEN_CORPUS_TXT ?= $(CORPUS_DIR)/wiki_passages.txt
+NQOPEN_CORPUS := $(NQOPEN_CORPUS_TXT)
+
+# ID lock + checkpointing
+ID_FIELD ?= id
+CHECKPOINT_EVERY ?= 300
+
+# ------------ CRC artefacts (RAG) ------------
+
+NQOPEN_CHEAP_RAG_PKL      := $(RAG_CRC_DIR)/cheap_rag_crc.pkl
+NQOPEN_EXP_RAG_PKL        := $(RAG_CRC_DIR)/exp_rag_crc.pkl
+
+NQOPEN_CHEAP_RAG_CAL_PKL  := $(RAG_CRC_DIR)/cheap_rag_crc_cal.pkl
+NQOPEN_CHEAP_RAG_VAL_PKL  := $(RAG_CRC_DIR)/cheap_rag_crc_val.pkl
+NQOPEN_EXP_RAG_CAL_PKL    := $(RAG_CRC_DIR)/exp_rag_crc_cal.pkl
+NQOPEN_EXP_RAG_VAL_PKL    := $(RAG_CRC_DIR)/exp_rag_crc_val.pkl
+
+NQOPEN_CHEAP_RAG_POL := $(RAG_CRC_DIR)/cheap_policy_rag.json
+NQOPEN_EXP_RAG_POL   := $(RAG_CRC_DIR)/exp_policy_rag.json
+
+NQOPEN_CHEAP_RET_POL := $(RAG_CRC_DIR)/cheap_policy_ret.json
+NQOPEN_EXP_RET_POL   := $(RAG_CRC_DIR)/exp_policy_ret.json
+
+NQOPEN_CHEAP_SE_POL := $(RAG_CRC_DIR)/cheap_policy_se.json
+NQOPEN_EXP_SE_POL   := $(RAG_CRC_DIR)/exp_policy_se.json
+
+NQOPEN_CHEAP_UNI_POL := $(RAG_CRC_DIR)/cheap_crag_unified.json
+NQOPEN_EXP_UNI_POL   := $(RAG_CRC_DIR)/exp_crag_unified.json
+
+NQOPEN_UNI_SWEEP_CSV := $(RAG_CRC_DIR)/unified_sweep.csv
+NQOPEN_PLOTS_DIR := $(RAG_CRC_DIR)/plots
+
+# ------------ Models & risk ------------
+
+CHEAP_MODEL ?= mistralai/Mistral-7B-Instruct-v0.3
+EXP_MODEL   ?= microsoft/phi-2
+
+CHEAP_PROVIDER ?= openai
+EXP_PROVIDER   ?= openai
+
+CHEAP_OPENAI_MODEL ?= gpt-4o-mini
+EXP_OPENAI_MODEL   ?= gpt-4.1-mini
+
+ALPHA_RET ?= 0.2
+ALPHA_SE  ?= 0.2
+ALPHA_UNI ?= 0.2
+
+LAMBDA_RET  ?= 1.0
+LAMBDA_SE   ?= 1.0
+SE_QUANTILE ?= 0.8
+
+MAX_EXAMPLES    ?= 200
+NUM_SAMPLES     := 8
+TEMPERATURE     := 1.0
+TOP_P           := 0.95
+MAX_NEW_TOKENS  := 1024
+ROUGE_THRESHOLD := 0.20
+F1_EVIDENCE_THRESHOLD := 0.30
+MAX_ALIASES_GOLDEN_ANS := 10
+
+TOP_K_DOCS := 25
+
+RETRIEVER_KIND ?= dpr
+DENSE_CACHE_DIR ?= $(CORPUS_DIR)/cache_nq_open_$(RETRIEVER_KIND)
+DENSE_BATCH_SIZE ?= 16
+RETRIEVER_KIND ?= dpr
+DENSE_CACHE_DIR ?= $(CORPUS_DIR)/cache_nq_open_$(RETRIEVER_KIND)
+DENSE_BATCH_SIZE ?= 16
+DENSE_STORE_DTYPE ?= fp32
+DENSE_SHARD_SIZE ?= 100000
+DENSE_SEARCH_BATCH_DOCS ?= 50000
+DENSE_SEARCH_DEVICE ?= auto
+
+ENTAILMENT_MODE         := hf
+ENTAILMENT_HF_MODEL     := microsoft/deberta-v2-xlarge-mnli
+ENTAILMENT_OPENAI_MODEL := gpt-4.1-mini
+ENTAILMENT_THRESHOLD    := 0.4
+
+# ------------ Helpers ------------
+
+define RUN_GPU
+CUDA_VISIBLE_DEVICES=$(GPU_ID) PYTHONPATH=$(PYTHONPATH) $(PYTHON) $(1)
+endef
+
+# ------------ Phony targets ------------
+
+.PHONY: dirs \
+        nqopen_reset_hf_cache \
+        nqopen_from_hf nqopen_collect_crc_rag_cheap nqopen_collect_crc_rag_exp nqopen_collect_crc_rag nqopen_collect_crc_rag_parallel \
+        nqopen_split_crc_rag \
+        nqopen_calibrate_rag nqopen_calibrate_ret nqopen_calibrate_se \
+        nqopen_sweep_unified_hparams nqopen_calibrate_crag_unified \
+        nqopen_eval_always_cheap nqopen_eval_always_exp nqopen_eval_ret_baseline nqopen_eval_se_baseline nqopen_eval_rag_crc nqopen_eval_crag_unified \
+        nqopen_full_offline_with_data_load nqopen_full_offline
+
+# ============================================================
+# 0) Dirs
+# ============================================================
+
+dirs:
+	mkdir -p $(RAW_DIR) $(CORPUS_DIR) $(PROC_DIR)
+	mkdir -p $(NQOPEN_DIR) $(RAG_CRC_DIR)
+	mkdir -p $(NQOPEN_DIR)/logs
+	mkdir -p $(HF_DATASETS_CACHE)
+
+# ============================================================
+# 0.5) Reset HF cache (use if you changed `datasets` versions)
+# ============================================================
+#
+# Symptom:
+#   TypeError in datasets DatasetInfo/Features parsing
+#
+# Fix:
+#   make nqopen_reset_hf_cache
+#
+nqopen_reset_hf_cache:
+	@echo "[nqopen_reset_hf_cache] Removing cached nq_open from $(HF_DATASETS_CACHE)"
+	rm -rf "$(HF_DATASETS_CACHE)/nq_open"
+	rm -f "$(HF_DATASETS_CACHE)"/*.lock "$(HF_DATASETS_CACHE)"/**/*.lock 2>/dev/null || true
+	@echo "[nqopen_reset_hf_cache] Done."
+
+# ============================================================
+# 1) HF -> JSONL
+# ============================================================
+
+$(NQOPEN_JSONL): $(NQOPEN_CFG) | dirs
+	HF_HOME=$(HF_HOME) HF_DATASETS_CACHE=$(HF_DATASETS_CACHE) \
+	$(if $(filter 1,$(HF_OFFLINE)),HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1,) \
+	$(PYTHON) scripts/offline/hf_to_jsonl.py \
+	  --config $(NQOPEN_CFG) \
+	  --out $(NQOPEN_JSONL)
+
+nqopen_from_hf: $(NQOPEN_JSONL)
+
+# ============================================================
+# 2) Collect CRC-ready RAG (cheap / exp)
+# ============================================================
+
+$(NQOPEN_CHEAP_RAG_PKL): $(NQOPEN_JSONL) $(NQOPEN_CORPUS) | dirs
+	$(call RUN_GPU, scripts/offline/collect_crc_ready_rag.py \
+	  --dataset $(NQOPEN_JSONL) \
+	  --corpus  $(NQOPEN_CORPUS) \
+	  --output  $(NQOPEN_CHEAP_RAG_PKL) \
+	  --id_field $(ID_FIELD) \
+	  --checkpoint_path $(NQOPEN_CHEAP_RAG_PKL).ckpt.pkl \
+	  --checkpoint_every $(CHECKPOINT_EVERY) \
+	  --model_name $(CHEAP_MODEL) \
+	  --provider $(CHEAP_PROVIDER) \
+	  --openai_model $(CHEAP_OPENAI_MODEL) \
+	  --num_samples $(NUM_SAMPLES) \
+	  --temperature $(TEMPERATURE) \
+	  --top_p $(TOP_P) \
+	  --max_new_tokens $(MAX_NEW_TOKENS) \
+	  --max_examples $(MAX_EXAMPLES) \
+	  --top_k $(TOP_K_DOCS) \
+	  --entailment_mode $(ENTAILMENT_MODE) \
+	  --entailment_hf_model $(ENTAILMENT_HF_MODEL) \
+	  --entailment_openai_model $(ENTAILMENT_OPENAI_MODEL) \
+	  --support_threshold $(ENTAILMENT_THRESHOLD) \
+	  --workers $(WORKERS) \
+	  --rouge_threshold $(ROUGE_THRESHOLD) \
+	  --f1_evidence_threshold $(F1_EVIDENCE_THRESHOLD) \
+	  --max_aliases $(MAX_ALIASES_GOLDEN_ANS) \
+	  --retriever_kind $(RETRIEVER_KIND) \
+	  --dense_cache_dir $(DENSE_CACHE_DIR) \
+	  --dense_batch_size $(DENSE_BATCH_SIZE) \
+	  --dense_store_dtype $(DENSE_STORE_DTYPE) \
+	  --dense_shard_size $(DENSE_SHARD_SIZE) \
+	  --dense_search_batch_docs $(DENSE_SEARCH_BATCH_DOCS) \
+	  --dense_search_device $(DENSE_SEARCH_DEVICE) \
+	  --seed $(SEED))
+
+$(NQOPEN_EXP_RAG_PKL): $(NQOPEN_JSONL) $(NQOPEN_CORPUS) | dirs
+	$(call RUN_GPU, scripts/offline/collect_crc_ready_rag.py \
+	  --dataset $(NQOPEN_JSONL) \
+	  --corpus  $(NQOPEN_CORPUS) \
+	  --output  $(NQOPEN_EXP_RAG_PKL) \
+	  --id_field $(ID_FIELD) \
+	  --checkpoint_path $(NQOPEN_EXP_RAG_PKL).ckpt.pkl \
+	  --checkpoint_every $(CHECKPOINT_EVERY) \
+	  --model_name $(EXP_MODEL) \
+	  --provider $(EXP_PROVIDER) \
+	  --openai_model $(EXP_OPENAI_MODEL) \
+	  --num_samples $(NUM_SAMPLES) \
+	  --temperature $(TEMPERATURE) \
+	  --top_p $(TOP_P) \
+	  --max_new_tokens $(MAX_NEW_TOKENS) \
+	  --max_examples $(MAX_EXAMPLES) \
+	  --top_k $(TOP_K_DOCS) \
+	  --entailment_mode $(ENTAILMENT_MODE) \
+	  --entailment_hf_model $(ENTAILMENT_HF_MODEL) \
+	  --entailment_openai_model $(ENTAILMENT_OPENAI_MODEL) \
+	  --support_threshold $(ENTAILMENT_THRESHOLD) \
+	  --workers $(WORKERS) \
+	  --rouge_threshold $(ROUGE_THRESHOLD) \
+	  --f1_evidence_threshold $(F1_EVIDENCE_THRESHOLD) \
+	  --max_aliases $(MAX_ALIASES_GOLDEN_ANS) \
+	  --retriever_kind $(RETRIEVER_KIND) \
+	  --dense_cache_dir $(DENSE_CACHE_DIR) \
+	  --dense_batch_size $(DENSE_BATCH_SIZE) \
+	  --dense_store_dtype $(DENSE_STORE_DTYPE) \
+	  --dense_shard_size $(DENSE_SHARD_SIZE) \
+	  --dense_search_batch_docs $(DENSE_SEARCH_BATCH_DOCS) \
+	  --dense_search_device $(DENSE_SEARCH_DEVICE) \
+	  --seed $(SEED))
+
+nqopen_collect_crc_rag_cheap: $(NQOPEN_CHEAP_RAG_PKL)
+nqopen_collect_crc_rag_exp:   $(NQOPEN_EXP_RAG_PKL)
+nqopen_collect_crc_rag:       nqopen_collect_crc_rag_cheap nqopen_collect_crc_rag_exp
+
+nqopen_collect_crc_rag_parallel:
+	@if [ "$(RETRIEVER_KIND)" = "dpr" ]; then \
+		echo "[nqopen] dense retriever selected; running cheap then exp serially to avoid first-build contention"; \
+		$(MAKE) -f $(THIS_MAKEFILE) nqopen_collect_crc_rag_cheap && \
+		$(MAKE) -f $(THIS_MAKEFILE) nqopen_collect_crc_rag_exp; \
+	else \
+		$(MAKE) -f $(THIS_MAKEFILE) -j$(MAKE_JOBS) nqopen_collect_crc_rag_cheap nqopen_collect_crc_rag_exp; \
+	fi
+# ============================================================
+# 3) Split CAL/VAL
+# ============================================================
+
+$(NQOPEN_CHEAP_RAG_CAL_PKL) $(NQOPEN_CHEAP_RAG_VAL_PKL) \
+$(NQOPEN_EXP_RAG_CAL_PKL)   $(NQOPEN_EXP_RAG_VAL_PKL): \
+    $(NQOPEN_CHEAP_RAG_PKL) $(NQOPEN_EXP_RAG_PKL)
+	$(PYTHON) scripts/offline/split_crc_ready_rag.py \
+	  --cheap_in      $(NQOPEN_CHEAP_RAG_PKL) \
+	  --exp_in        $(NQOPEN_EXP_RAG_PKL) \
+	  --cheap_cal_out $(NQOPEN_CHEAP_RAG_CAL_PKL) \
+	  --cheap_val_out $(NQOPEN_CHEAP_RAG_VAL_PKL) \
+	  --exp_cal_out   $(NQOPEN_EXP_RAG_CAL_PKL) \
+	  --exp_val_out   $(NQOPEN_EXP_RAG_VAL_PKL) \
+	  --val_fraction  0.2 \
+	  --seed          $(SEED)
+
+nqopen_split_crc_rag: \
+  $(NQOPEN_CHEAP_RAG_CAL_PKL) $(NQOPEN_CHEAP_RAG_VAL_PKL) \
+  $(NQOPEN_EXP_RAG_CAL_PKL)   $(NQOPEN_EXP_RAG_VAL_PKL)
+
+# ============================================================
+# 4) Calibrate (tierwise)
+# ============================================================
+
+$(NQOPEN_CHEAP_RAG_POL): $(NQOPEN_CHEAP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_from_su.py \
+	  --cheap_pickle $(NQOPEN_CHEAP_RAG_CAL_PKL) \
+	  --alpha_ret $(ALPHA_RET) \
+	  --alpha_se  $(ALPHA_SE) \
+	  --out_policy $(NQOPEN_CHEAP_RAG_POL)
+
+$(NQOPEN_EXP_RAG_POL): $(NQOPEN_EXP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_from_su.py \
+	  --cheap_pickle $(NQOPEN_EXP_RAG_CAL_PKL) \
+	  --alpha_ret $(ALPHA_RET) \
+	  --alpha_se  $(ALPHA_SE) \
+	  --out_policy $(NQOPEN_EXP_RAG_POL)
+
+nqopen_calibrate_rag: $(NQOPEN_CHEAP_RAG_POL) $(NQOPEN_EXP_RAG_POL)
+
+$(NQOPEN_CHEAP_RET_POL): $(NQOPEN_CHEAP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_retrieval_only.py \
+	  --crc_ready_pickle $(NQOPEN_CHEAP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_RET) \
+	  --out_policy $(NQOPEN_CHEAP_RET_POL)
+
+$(NQOPEN_EXP_RET_POL): $(NQOPEN_EXP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_retrieval_only.py \
+	  --crc_ready_pickle $(NQOPEN_EXP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_RET) \
+	  --out_policy $(NQOPEN_EXP_RET_POL)
+
+nqopen_calibrate_ret: $(NQOPEN_CHEAP_RET_POL) $(NQOPEN_EXP_RET_POL)
+
+$(NQOPEN_CHEAP_SE_POL): $(NQOPEN_CHEAP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_se_only.py \
+	  --crc_ready_pickle $(NQOPEN_CHEAP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_SE) \
+	  --out_policy $(NQOPEN_CHEAP_SE_POL)
+
+$(NQOPEN_EXP_SE_POL): $(NQOPEN_EXP_RAG_CAL_PKL)
+	$(PYTHON) scripts/offline/calibrate_crc_se_only.py \
+	  --crc_ready_pickle $(NQOPEN_EXP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_SE) \
+	  --out_policy $(NQOPEN_EXP_SE_POL)
+
+nqopen_calibrate_se: $(NQOPEN_CHEAP_SE_POL) $(NQOPEN_EXP_SE_POL)
+
+# ============================================================
+# 5) Unified C-RAG
+# ============================================================
+
+$(NQOPEN_UNI_SWEEP_CSV): nqopen_split_crc_rag
+	$(PYTHON) scripts/offline/sweep_unified_hparams.py \
+	  --cheap_cal_pkl $(NQOPEN_CHEAP_RAG_CAL_PKL) \
+	  --exp_cal_pkl   $(NQOPEN_EXP_RAG_CAL_PKL) \
+	  --cheap_val_pkl $(NQOPEN_CHEAP_RAG_VAL_PKL) \
+	  --exp_val_pkl   $(NQOPEN_EXP_RAG_VAL_PKL) \
+	  --alpha         $(ALPHA_UNI) \
+	  --out_csv       $(NQOPEN_UNI_SWEEP_CSV)
+
+nqopen_sweep_unified_hparams: $(NQOPEN_UNI_SWEEP_CSV)
+
+$(NQOPEN_CHEAP_UNI_POL): $(NQOPEN_CHEAP_RAG_CAL_PKL) $(NQOPEN_UNI_SWEEP_CSV)
+	$(PYTHON) scripts/offline/calibrate_crag_unified.py \
+	  --crc_ready_pickle $(NQOPEN_CHEAP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_UNI) \
+	  --lambda_ret $(LAMBDA_RET) \
+	  --lambda_se $(LAMBDA_SE) \
+	  --se_quantile $(SE_QUANTILE) \
+	  --out_policy $(NQOPEN_CHEAP_UNI_POL)
+
+$(NQOPEN_EXP_UNI_POL): $(NQOPEN_EXP_RAG_CAL_PKL) $(NQOPEN_UNI_SWEEP_CSV)
+	$(PYTHON) scripts/offline/calibrate_crag_unified.py \
+	  --crc_ready_pickle $(NQOPEN_EXP_RAG_CAL_PKL) \
+	  --alpha $(ALPHA_UNI) \
+	  --lambda_ret $(LAMBDA_RET) \
+	  --lambda_se $(LAMBDA_SE) \
+	  --se_quantile $(SE_QUANTILE) \
+	  --out_policy $(NQOPEN_EXP_UNI_POL)
+
+nqopen_calibrate_crag_unified: $(NQOPEN_CHEAP_UNI_POL) $(NQOPEN_EXP_UNI_POL)
+
+# ============================================================
+# 6) Evals
+# ============================================================
+
+nqopen_eval_always_cheap: nqopen_split_crc_rag
+	$(PYTHON) scripts/offline/eval_always_ship.py --pkl $(NQOPEN_CHEAP_RAG_VAL_PKL) --label "nq_open_cheap_always_ship"
+
+nqopen_eval_always_exp: nqopen_split_crc_rag
+	$(PYTHON) scripts/offline/eval_always_ship.py --pkl $(NQOPEN_EXP_RAG_VAL_PKL) --label "nq_open_exp_always_ship"
+
+nqopen_eval_ret_baseline: nqopen_calibrate_ret nqopen_split_crc_rag
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(NQOPEN_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(NQOPEN_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(NQOPEN_CHEAP_RET_POL) \
+	  --exp_policy   $(NQOPEN_EXP_RET_POL) \
+	  --pretty
+
+nqopen_eval_se_baseline: nqopen_calibrate_se nqopen_split_crc_rag
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(NQOPEN_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(NQOPEN_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(NQOPEN_CHEAP_SE_POL) \
+	  --exp_policy   $(NQOPEN_EXP_SE_POL) \
+	  --pretty
+
+nqopen_eval_rag_crc: nqopen_calibrate_rag nqopen_split_crc_rag
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(NQOPEN_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(NQOPEN_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(NQOPEN_CHEAP_RAG_POL) \
+	  --exp_policy   $(NQOPEN_EXP_RAG_POL) \
+	  --pretty
+
+nqopen_eval_crag_unified: nqopen_calibrate_crag_unified nqopen_split_crc_rag
+	$(PYTHON) scripts/offline/eval_policy.py \
+	  --cheap_pkl $(NQOPEN_CHEAP_RAG_VAL_PKL) \
+	  --exp_pkl   $(NQOPEN_EXP_RAG_VAL_PKL) \
+	  --cheap_policy $(NQOPEN_CHEAP_UNI_POL) \
+	  --exp_policy   $(NQOPEN_EXP_UNI_POL) \
+	  --pretty
+
+# ============================================================
+# 7) Full pipelines
+# ============================================================
+
+nqopen_full_offline_with_data_load: \
+  dirs nqopen_from_hf \
+  nqopen_collect_crc_rag_parallel nqopen_split_crc_rag \
+  nqopen_calibrate_rag nqopen_calibrate_ret nqopen_calibrate_se \
+  nqopen_sweep_unified_hparams nqopen_calibrate_crag_unified \
+  nqopen_eval_always_cheap nqopen_eval_always_exp \
+  nqopen_eval_ret_baseline nqopen_eval_se_baseline \
+  nqopen_eval_rag_crc nqopen_eval_crag_unified
+	@echo "=== Finished NQ-open full offline pipeline (with data load) ==="
+
+nqopen_full_offline: \
+  dirs nqopen_collect_crc_rag_parallel nqopen_split_crc_rag \
+  nqopen_calibrate_rag nqopen_calibrate_ret nqopen_calibrate_se \
+  nqopen_sweep_unified_hparams nqopen_calibrate_crag_unified \
+  nqopen_eval_always_cheap nqopen_eval_always_exp \
+  nqopen_eval_ret_baseline nqopen_eval_se_baseline \
+  nqopen_eval_rag_crc nqopen_eval_crag_unified
+	@echo "=== Finished NQ-open full offline pipeline ==="
