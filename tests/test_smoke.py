@@ -1,9 +1,5 @@
 """Smoke tests for UR-RAG controllers using fully synthetic policies + backends.
 
-These tests do not require any offline pickles, retrieval corpus, or LLM access.
-They exercise the unified-policy decision tree on the cheap, expensive, and abstain
-branches.
-
 Run:
     pytest -q tests
 """
@@ -21,9 +17,7 @@ from ur_rag.online import CRAGUnifiedController
 from ur_rag.rag_types import Document, RAGResult
 
 
-# ---------------------------------------------------------------------------
 # Synthetic policy factory
-# ---------------------------------------------------------------------------
 
 def make_policy(*, tau_unified: float = 0.5) -> UnifiedPolicy:
     """Build a U0-style synthetic UnifiedPolicy for the smoke tests.

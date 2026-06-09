@@ -18,7 +18,7 @@ except Exception:  # pragma: no cover
 
 
 # =========================
-# Helpers (match offline/eval behavior)
+# Helpers
 # =========================
 
 def _get_meta(res: RAGResult) -> Dict[str, Any]:

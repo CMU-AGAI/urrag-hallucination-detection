@@ -141,7 +141,7 @@ def calibrate_thresholds(
     se_valid = np.array([int(getattr(e, "se_valid", 1)) for e in cheap_examples], dtype=int)
     se_ncl = np.array([int(getattr(e, "se_n_clusters", -1)) for e in cheap_examples], dtype=int)
 
-    # ---- NEW: sanitize retrieval scores (do not remove existing behavior; just make it safe) ----
+    # sanitize retrieval scores
     r, bad_r = _sanitize_retrieval_scores(r)
     if np.any(bad_r):
         # conservative: invalid retrieval score -> treat as retrieval failure for calibration
@@ -161,7 +161,7 @@ def calibrate_thresholds(
     tau_ret = float(ret_grid[idx_ret])
     print(f"[offline] retrieval CRC: idx={idx_ret}, tau_ret={tau_ret:.4f}, bound≈{bound_ret:.4f}")
 
-    # ----- SE CRC (conditioned on passing retrieval + good retrieval labels + valid SE) -----
+    # ----- SE CRC -----
     valid_se_mask = (se_valid == 1) & np.isfinite(se) & (se >= 0.0) & (se < 1e6 - 1e-6)
     # optionally require at least 1 cluster
     valid_se_mask = valid_se_mask & (se_ncl != 0)
@@ -229,7 +229,7 @@ def calibrate_unified_thresholds(
     se_valid = np.array([int(getattr(e, "se_valid", 1)) for e in cheap_examples], dtype=int)
     se_ncl = np.array([int(getattr(e, "se_n_clusters", -1)) for e in cheap_examples], dtype=int)
 
-    # ---- NEW: sanitize retrieval scores ----
+    # sanitize retrieval scores
     r, bad_r = _sanitize_retrieval_scores(r)
     if np.any(bad_r):
         # conservative: invalid retrieval score => retrieval failure for unified calibration
@@ -298,7 +298,7 @@ def calibrate_unified_thresholds(
     # failure if retrieval OR generation fails
     fail = np.where((fail_ret == 1) | (fail_gen == 1), 1, 0)
 
-    # ---- NEW: finite-safe grid (prevents NaN/Inf crash) ----
+    # finite-safe grid (prevents NaN/Inf crash)
     grid = _finite_unique_grid(unified, name="unified_scores")
 
     loss = build_unified_loss_matrix(unified, fail, grid)
@@ -356,7 +356,7 @@ def compute_unified_scores_for_examples(
     r = np.array([e.retrieval_score for e in examples], dtype=float)
     se = np.array([e.semantic_entropy for e in examples], dtype=float)
 
-    # ---- NEW: sanitize retrieval scores ----
+    # sanitize retrieval scores
     r, _bad_r = _sanitize_retrieval_scores(r)
 
     se_valid = np.array([int(getattr(e, "se_valid", 1)) for e in examples], dtype=int)

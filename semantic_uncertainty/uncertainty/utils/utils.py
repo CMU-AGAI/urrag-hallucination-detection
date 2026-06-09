@@ -4,7 +4,10 @@ import logging
 import argparse
 import pickle
 
-import wandb
+try:
+    import wandb
+except Exception:  # pragma: no cover - wandb is an optional extra
+    wandb = None
 
 from evaluate import load
 

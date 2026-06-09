@@ -76,9 +76,6 @@ def calibrate_crc_from_su(
     se_valid = np.array([int(getattr(ex, "se_valid", 1)) for ex in examples], dtype=int)
     se_ncl = np.array([int(getattr(ex, "se_n_clusters", -1)) for ex in examples], dtype=int)
 
-    # ------------------------------
-    # FIX: sanitize retrieval scores
-    # ------------------------------
     ret_finite_mask = np.isfinite(ret_scores)
     n_bad_ret = int((~ret_finite_mask).sum())
     if n_bad_ret > 0:

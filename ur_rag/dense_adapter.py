@@ -2,10 +2,6 @@ from __future__ import annotations
 
 """Thin adapter for peer-reviewed dense retrievers (DPR).
 
-This version adds a corpus-backed sharded dense retriever so full NQ-open style
-corpora can be indexed and searched without loading the entire corpus or the
-entire embedding matrix into RAM at once.
-
 Design goals
 ------------
 - Preserve the retrieval definition of the original adapter:
@@ -17,13 +13,6 @@ Design goals
 - Resume safely if shard files already exist.
 - Be compatible with the repository's simple Retriever interface.
 
-Notes on faithfulness
----------------------
-- If store_dtype="fp32", the sharded retriever performs the same exact scoring
-  as the original in-memory adapter, just in blocks/shards.
-- If store_dtype="fp16", you save disk and bandwidth but introduce very small
-  quantization error. Usually negligible, but not mathematically identical to
-  fp32 baseline.
 """
 
 import hashlib

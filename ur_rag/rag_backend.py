@@ -316,7 +316,7 @@ class RAGBackend:
 
         raise ValueError(f"Unknown provider: {self.cfg.provider!r}")  # pragma: no cover
 
-    # ----------------------------------------------------------------- public
+    # -------------------- public
     def run(self, query: str) -> RAGResult:
         t_total0 = time.perf_counter()
 

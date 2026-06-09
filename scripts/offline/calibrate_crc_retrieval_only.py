@@ -68,8 +68,6 @@ def calibrate_retrieval_only(
     logger.info("[calibrate_crc_retrieval_only] grid size | |ret_grid|=%d", m)
 
     # -------- loss matrix (n, m) --------
-    # L_i(tau) = 1{ fail_ret_i == 1 AND r_i >= tau }
-    # i.e., retrieval-risk on shipped items.
     t_loss0 = time.time()
     loss = np.zeros((n, m), dtype=float)
 

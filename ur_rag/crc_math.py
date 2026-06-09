@@ -63,7 +63,6 @@ def get_lhat(
 
     # Fixed constant (not exposed as a tunable hyperparameter)
     delta = 0.05
-    delta_eff = delta/m
     rad = B * np.sqrt(np.log((2.0*m)/delta) / (2.0 * n))
 
     upper = np.minimum(B, mean_loss + rad)
@@ -174,8 +173,10 @@ def build_unified_loss_matrix(
         raise ValueError("unified_scores and fail must be 1D arrays")
     if u.shape[0] != f.shape[0]:
         raise ValueError("unified_scores and fail must have same length")
+   
     if g.ndim != 1 or g.size == 0:
         raise ValueError("grid must be a non-empty 1D array")
+    
     if not np.isfinite(u).all() or not np.isfinite(g).all():
         raise ValueError("unified_scores/grid contains NaN/Inf")
 

@@ -20,7 +20,7 @@ except Exception:  # pragma: no cover
     OpenAI = None  # type: ignore
 
 
-# ---------- OpenAI retry + rate limit helpers (module-level) ----------
+# ---------- OpenAI retry + rate limit helpers ----------
 
 def _retry_sleep(attempt: int) -> None:
     # exponential backoff + jitter

@@ -36,6 +36,10 @@ pip install -e ".[openai]"    # OpenAI-backed generation
 pip install -e ".[pyserini]"  # Lucene BM25 retrieval through Pyserini
 ```
 
+The `pyserini` extra uses Lucene, which runs on the JVM. It additionally
+requires a Java JDK (11 or newer; JDK 21 recommended) with `JAVA_HOME` set on
+your system. None of the other extras need Java.
+
 ## Quick Check
 
 Run the self-contained smoke test:

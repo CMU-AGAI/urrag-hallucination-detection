@@ -202,19 +202,9 @@ class UnifiedPolicy:
     # ---------- JSON (de)serialization ----------
 
     def to_dict(self) -> Dict[str, Any]:
-        def to_py(x):
-            if isinstance(x, np.ndarray):
-                return x.tolist()
-            if isinstance(x, (np.floating, np.integer)):
-                return x.item()
-            if isinstance(x, list):
-                return [to_py(v) for v in x]
-            if isinstance(x, tuple):
-                return [to_py(v) for v in x]
-            if isinstance(x, dict):
-                return {k: to_py(v) for k, v in x.items()}
-            return x
-
+        # The deployable artifact is the weights, the three normalization
+        # constants, the SE quantile, the shipping threshold, and the Hoeffding
+        # bound (~10 scalars).
         return {
             "method": "crag_unified_v2",
             "alpha": float(self.alpha),
@@ -225,8 +215,6 @@ class UnifiedPolicy:
             "se_quantile": float(self.se_quantile),
             "se_scale": float(self.se_scale),
             "tau_unified": float(self.tau_unified),
-            "grid": to_py(self.grid),
-            "idx": int(self.idx),
             "bound": float(self.bound),
             "ret_lo": float(self.ret_lo),
             "ret_hi": float(self.ret_hi),
@@ -249,9 +237,9 @@ class UnifiedPolicy:
             se_quantile=float(data["se_quantile"]),
             se_scale=float(data["se_scale"]),
             tau_unified=float(data["tau_unified"]),
-            grid=np.array(data["grid"], dtype=float),
-            idx=int(data["idx"]),
-            bound=float(data["bound"]),
+            grid=np.array(data.get("grid", []), dtype=float),
+            idx=int(data.get("idx", -1)),
+            bound=float(data.get("bound", 0.0)),
             ret_lo=float(data.get("ret_lo", 0.0)),
             ret_hi=float(data.get("ret_hi", 1.0)),
         )
