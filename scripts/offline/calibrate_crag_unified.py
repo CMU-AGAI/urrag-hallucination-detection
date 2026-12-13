@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 from __future__ import annotations
 
 import argparse
@@ -21,7 +20,7 @@ def main() -> None:
     parser.add_argument("--lambda_se", type=float, default=1.0)
     parser.add_argument("--se_quantile", type=float, default=0.8)
 
-    # NEW: extra gen-risk feature weights
+    # extra gen-risk feature weights
     parser.add_argument(
         "--w_agree",
         type=float,

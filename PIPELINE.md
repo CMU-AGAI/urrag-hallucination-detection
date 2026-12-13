@@ -80,11 +80,11 @@ After collecting and splitting CRC-ready data, calibrate both tiers:
 
 ```bash
 python scripts/offline/calibrate_crag_unified.py \
-  --pkl path/to/cheap_rag_crc_cal.pkl \
+  --crc_ready_pickle path/to/cheap_rag_crc_cal.pkl \
   --out_policy path/to/cheap_crag_unified.json
 
 python scripts/offline/calibrate_crag_unified.py \
-  --pkl path/to/exp_rag_crc_cal.pkl \
+  --crc_ready_pickle path/to/exp_rag_crc_cal.pkl \
   --out_policy path/to/exp_crag_unified.json
 ```
 
@@ -118,9 +118,7 @@ The public branch does not include:
 - generated `results/`
 - raw or processed `data/`
 - logs and local model caches
-- audit reports and audit helper scripts
-- posthoc comparison scripts for paper tables and figures
 
-Those artifacts should remain in a separate analysis repository or artifact
-store. This branch is meant to be readable, installable, and runnable without
-shipping the full internal comparison workspace.
+Those artifacts should remain in a separate artifact store. The scripts that
+rebuild the cross-fit tables from experiment folders are included, see
+"Reproducing the Cross-Fit Tables" in `README.md`.

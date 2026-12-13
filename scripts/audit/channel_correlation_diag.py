@@ -6,11 +6,11 @@ Computes, on the cheap-tier CAL pickle of each of the 13 paper cells:
   * Pearson correlation of each risk channel with the binary failure
     label `failed`.
 
-Then aggregates across cells to support the reviewer Q4 explanation
-("why does cluster-agreement get zero weight?").
+Then averages across cells. Rows with an invalid label are dropped, with the
+same rule as the cross-fit scripts (_valid_label_examples).
 
 Run from repo root:
-    .venv/bin/python scripts/audit/channel_correlation_diag.py
+    python -m scripts.audit.channel_correlation_diag
 """
 from __future__ import annotations
 
@@ -21,8 +21,8 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
-CELLS_JSON = ROOT / "experiments" / "cells.json"
-OUT_DIR = ROOT / "results" / "reviewer_response"
+CELLS_JSON = ROOT / "configs" / "paper_cells.json"
+OUT_DIR = ROOT / "results" / "tables"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 
@@ -39,7 +39,8 @@ def load_cal_pickle(run_dir: Path) -> list[dict]:
         p = run_dir / "cheap_rag_crc.pkl"
         with open(p, "rb") as f:
             parts = pickle.load(f)
-    return parts
+    # same label filter as the cross-fit scripts
+    return [x for x in parts if x.get("fail_ret", 0) in (0, 1) and int(x.get("fail_sys", 0) or 0) != 1]
 
 
 def compute_channels(rows: list[dict], q: float = 0.8) -> dict[str, np.ndarray]:

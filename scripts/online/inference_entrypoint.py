@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-
 """
 Online inference entrypoint for CRC+SE multi-tier RAG.
 
@@ -171,7 +169,7 @@ def main() -> None:
     parser.add_argument("--lucene_cache_dir", type=str, default="data/corpus")
     parser.add_argument("--lucene_threads", type=int, default=4)
 
-    # NEW: entailment/support scorer for unified inference
+    # entailment/support scorer for unified inference
     parser.add_argument("--entailment_mode", type=str, choices=["hf", "openai"], default="hf")
     parser.add_argument("--entailment_hf_model", type=str, default="microsoft/deberta-v2-xlarge-mnli")
     parser.add_argument("--entailment_openai_model", type=str, default="gpt-4o-mini")
@@ -223,7 +221,7 @@ def main() -> None:
         cheap_pol = load_unified_policy(args.cheap_policy)
         exp_pol = load_unified_policy(args.exp_policy)
 
-        # NEW: support scorer used by CRAGUnifiedController to compute pred_answer_support online
+        # support scorer used by CRAGUnifiedController to compute pred_answer_support online
         ent_verifier = EntailmentVerifier(
             mode=args.entailment_mode,
             hf_model_name=args.entailment_hf_model,

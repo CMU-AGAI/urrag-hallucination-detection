@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 from __future__ import annotations
 
 import argparse
@@ -149,6 +148,9 @@ def calibrate_crc_from_su(
     t_cal_ret = time.time() - t_cal0
 
     tau_ret = float(ret_grid[idx_ret])
+    if bound_ret > alpha_ret:
+        #ship nothing:  no threshold meets the risk bound 
+        tau_ret = float("inf")
     logger.info(
         "[calibrate_crc_from_su] retrieval calibrated in %.2fs | tau_ret=%.4f (idx_ret=%d, bound≈%.4f)",
         t_cal_ret,
@@ -227,6 +229,9 @@ def calibrate_crc_from_su(
             t_cal_se = time.time() - t_cal1
 
             tau_se = float(se_grid[idx_se])
+            if bound_se > alpha_se:
+                # no threshold meets the risk bound -> ship nothing
+                tau_se = float("-inf")
             logger.info(
                 "[calibrate_crc_from_su] SE calibrated in %.2fs | tau_se=%.4f (idx_se=%d, bound≈%.4f)",
                 t_cal_se,

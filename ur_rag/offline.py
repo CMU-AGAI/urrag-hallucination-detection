@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 
 # -------------------------
-# Internal helpers (NEW)
+# Internal helpers
 # -------------------------
 
 def _to_py(x):
@@ -159,6 +159,9 @@ def calibrate_thresholds(
         ship_increases_with_threshold=False,
     )
     tau_ret = float(ret_grid[idx_ret])
+    if bound_ret > alpha_ret:
+        # no threshold meets the risk bound -> r >= +inf is never true, tier ships nothing
+        tau_ret = float("inf")
     print(f"[offline] retrieval CRC: idx={idx_ret}, tau_ret={tau_ret:.4f}, bound≈{bound_ret:.4f}")
 
     # ----- SE CRC -----
@@ -187,6 +190,9 @@ def calibrate_thresholds(
             ship_increases_with_threshold=True,
         )
         tau_se = float(se_grid[idx_se])
+        if bound_se > alpha_se:
+            # no threshold meets the risk bound -> se <= -inf is never true, tier ships nothing
+            tau_se = float("-inf")
         print(f"[offline] SE CRC: idx={idx_se}, tau_se={tau_se:.4f}, bound≈{bound_se:.4f}")
 
     return Thresholds(
@@ -311,6 +317,9 @@ def calibrate_unified_thresholds(
     )
 
     tau_unified = float(grid[idx])
+    if bound > alpha:
+        # no threshold meets the risk bound -> unified_risk <= -inf is never true, tier ships nothing
+        tau_unified = float("-inf")
 
     print(
         f"[offline] unified CRAG: alpha={alpha:.3f}, idx={idx}, tau_unified={tau_unified:.4f}, "

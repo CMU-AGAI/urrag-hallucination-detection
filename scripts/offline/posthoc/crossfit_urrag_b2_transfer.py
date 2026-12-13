@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """B2: Cross-cell weight transfer.
 
 For each held-out cell:
@@ -150,6 +149,8 @@ def main() -> None:
                 cheap_policy=ur_cheap_pol, exp_policy=ur_exp_pol,
             )
             ur_metrics["fold"] = float(st["fold_idx"])
+            ur_metrics["cheap_bound"] = float(ur_cheap_pol.bound)
+            ur_metrics["exp_bound"] = float(ur_exp_pol.bound)
             ur_rows.append(ur_metrics)
 
             lf_cheap = _lf_policy_from_artifact(st["cheap_lf_art"], alpha=alpha)
@@ -158,6 +159,8 @@ def main() -> None:
                 st["cheap_val"], st["exp_val"], lf_cheap, lf_exp
             )
             lf_metrics["fold"] = float(st["fold_idx"])
+            lf_metrics["cheap_bound"] = float(lf_cheap.bound)
+            lf_metrics["exp_bound"] = float(lf_exp.bound)
             lf_rows.append(lf_metrics)
 
         by_alpha[f"{alpha:.4f}"] = {
