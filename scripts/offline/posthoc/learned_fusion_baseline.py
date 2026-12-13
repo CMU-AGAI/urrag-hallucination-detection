@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """
 
 This script does not rerun retrieval or generation. It uses the existing
@@ -9,7 +8,7 @@ two-tier cascade on VAL.
 
 ------------
 
-  .venv/bin/python scripts/offline/posthoc/learned_fusion_baseline.py \
+  python scripts/offline/posthoc/learned_fusion_baseline.py \
     --run_dir experiments/triviaqa/unified_rag_20260208-014948_seed0_a0.20_lr1.0_ls1.0_q0.8.DPR_cluster_hfopenai_dpr_03072026_1 \
     --alpha 0.20 --feature_set core --resamples 20 --seed 0 \
     --out_json experiments/triviaqa/learned_fusion_core_m1_dpr_u0.json
@@ -170,6 +169,9 @@ def _calibrate_threshold(scores: np.ndarray, failures: np.ndarray, alpha: float)
     shipped = scores[:, None] <= grid[None, :]
     losses = shipped & (failures[:, None] == 1)
     idx, bound = get_lhat(losses.astype(float), alpha=alpha, B=1.0, ship_increases_with_threshold=True)
+    if bound > alpha:
+        # no threshold meets the risk bound -> score <= -inf is never true, tier ships nothing
+        return float("-inf"), int(idx), float(bound)
     return float(grid[idx]), int(idx), float(bound)
 
 

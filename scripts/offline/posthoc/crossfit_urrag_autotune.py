@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """
 For each cell (run_dir):
   - K=5 outer cross-fit on matched cheap+exp examples.
@@ -189,7 +188,11 @@ def _calibrate_unified_threshold_from_components(
     grid = _finite_unique_grid(unified, name="unified_scores")
     loss = build_unified_loss_matrix(unified, comp.fail_any, grid)
     idx, bound = get_lhat(loss, alpha=float(alpha), B=1.0, ship_increases_with_threshold=True)
-    return float(grid[idx]), int(idx), float(bound), unified, grid
+    tau = float(grid[idx])
+    if bound > alpha:
+        # no threshold meets the risk bound -> tier ships nothing
+        tau = float("-inf")
+    return tau, int(idx), float(bound), unified, grid
 
 # ---------- weight grid + AUC objective ----------
 
@@ -240,8 +243,8 @@ def _auc_for_weights(
         return float("inf")
     loss = build_unified_loss_matrix(unified_fit, comp_fit.fail_any, grid)
     for a in inner_alphas:
-        idx, _bound = get_lhat(loss, alpha=float(a), B=1.0, ship_increases_with_threshold=True)
-        tau = float(grid[idx])
+        idx, bound = get_lhat(loss, alpha=float(a), B=1.0, ship_increases_with_threshold=True)
+        tau = float(grid[idx]) if bound <= a else float("-inf")
         cov, risk = _quick_metrics_from_threshold(comp_val, weights, tau)
         points.append((cov, risk))
     if not points:
@@ -436,6 +439,8 @@ def main() -> None:
                 cheap_policy=ur_cheap_pol, exp_policy=ur_exp_pol,
             )
             ur_metrics["fold"] = float(st["fold_idx"])
+            ur_metrics["cheap_bound"] = float(ur_cheap_pol.bound)
+            ur_metrics["exp_bound"] = float(ur_exp_pol.bound)
             ur_rows.append(ur_metrics)
 
             lf_cheap = _lf_policy_from_artifact(st["cheap_lf_art"], alpha=alpha)
@@ -444,6 +449,8 @@ def main() -> None:
                 st["cheap_val"], st["exp_val"], lf_cheap, lf_exp
             )
             lf_metrics["fold"] = float(st["fold_idx"])
+            lf_metrics["cheap_bound"] = float(lf_cheap.bound)
+            lf_metrics["exp_bound"] = float(lf_exp.bound)
             lf_rows.append(lf_metrics)
 
         by_alpha[f"{alpha:.4f}"] = {

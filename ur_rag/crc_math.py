@@ -14,10 +14,10 @@ def get_lhat(
 ) -> Tuple[int, float]:
     """
     Choose a threshold index j_hat on a discrete grid using a *high-probability*
-    CRC-style upper confidence bound (Hoeffding-UCB):
+    CRC-style upper confidence bound (Hoeffding-UCB, union bound over the m grid points):
 
         mean_loss_j = mean_i losses[i,j]
-        rad = B * sqrt( log(1/delta) / (2n) )
+        rad = B * sqrt( log(2m/delta) / (2n) )
         upper_j = min(B, mean_loss_j + rad)
 
     losses: shape (n_examples, m_grid), values in [0, B] (typically 0/1).
@@ -32,9 +32,10 @@ def get_lhat(
           Increasing j => ships less (coverage decreases) => losses typically decrease.
           Pick the SMALLEST valid j.
 
-    Fallback when no index is valid (choose most conservative / ships least):
-      - True  -> j=0
-      - False -> j=m-1
+    When no index is valid there is no certified threshold. We still return the
+    most conservative index (True -> j=0, False -> j=m-1) and its bound, which is
+    then > alpha. That grid point would still ship the examples sitting exactly on
+    it, so callers must check `bound > alpha` and make the tier ship nothing.
 
     NOTE: delta is FIXED, not a new user-facing hyperparam.
     """

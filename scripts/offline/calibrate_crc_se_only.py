@@ -1,5 +1,3 @@
-#!/usr/bin/env python
-# scripts/offline/calibrate_crc_se_only.py
 from __future__ import annotations
 
 import argparse
@@ -123,6 +121,9 @@ def calibrate_se_only(
     t_cal = time.time() - t_cal0
 
     tau_se = float(se_grid[idx_se])
+    if bound_se > alpha:
+        #  ship nothing: no threshold meets the risk bound 
+        tau_se = float("-inf")
 
     logger.info(
         "[calibrate_crc_se_only] calibrated in %.2fs | "

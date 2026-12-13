@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """Offline evaluation of a CRC+SE policy on cheap+exp CRC pickles."""
 
 from __future__ import annotations
@@ -171,6 +170,8 @@ def _simulate_two_tier_impl(
     tier1_rate = tier1 / n
     tier2_rate = tier2 / n
     abstain_rate = abstain / n
+    # Tier-2 runs on every query Tier-1 does not ship, also when it ends in abstention.
+    tier2_exec_rate = tier2_rate + abstain_rate
 
     metrics = {
         "n": float(n),
@@ -182,6 +183,8 @@ def _simulate_two_tier_impl(
         "tier1_rate": tier1_rate,
         "tier2_rate": tier2_rate,
         "abstain_rate": abstain_rate,
+        "tier2_exec_rate": tier2_exec_rate,
+        "avg_calls": 1.0 + tier2_exec_rate,
         "sys_fail_rate": sys_fail / n,
     }
     return metrics, outcomes
@@ -265,9 +268,9 @@ def main() -> None:
             f"gen_risk={metrics['generation_shipped_risk']:.3f}, "
             f"tier1_rate={metrics['tier1_rate']:.3f}, "
             f"tier2_rate={metrics['tier2_rate']:.3f}, "
-            f"abstain_rate={metrics['abstain_rate']:.3f}"
+            f"abstain_rate={metrics['abstain_rate']:.3f}, "
+            f"avg_calls={metrics['avg_calls']:.3f}"
         )
-
 
 if __name__ == "__main__":  # pragma: no cover - CLI entry
     main()

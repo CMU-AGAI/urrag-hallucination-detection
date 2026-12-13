@@ -1,0 +1,18 @@
+{
+  "_comment": "The 13 cells (dataset x generator pair x retriever) used for the cross-fit tables in the paper. run_dir is the experiment folder that holds cheap_rag_crc.pkl and exp_rag_crc.pkl for that cell. m1 = Mistral-7B -> gpt-4.1-mini, m2 = gpt-4o-mini -> gpt-4.1-mini. family is single-hop or multi-hop.",
+  "cells": {
+    "triviaqa_m1_dpr": {"dataset": "triviaqa", "run_dir": "experiments/triviaqa/unified_rag_20260208-014948_seed0_a0.20_lr1.0_ls1.0_q0.8.DPR_cluster_hfopenai_dpr_03072026_1", "family": "single"},
+    "triviaqa_m2_dpr": {"dataset": "triviaqa", "run_dir": "experiments/triviaqa/unified_rag_20260215-073052_seed0_a0.20_lr1.0_ls1.0_q0.8.DPR_cluster_openaiopenai_dpr_03152026_1", "family": "single"},
+    "triviaqa_m1_bm25": {"dataset": "triviaqa", "run_dir": "experiments/triviaqa/unified_rag_20260225-002617_seed0_a0.20_lr1.0_ls1.0_q0.8.bm25lucene_cluster_hfopenai_lucene_03252026_1", "family": "single"},
+    "triviaqa_m2_bm25": {"dataset": "triviaqa", "run_dir": "experiments/triviaqa/unified_rag_20260216-004804_seed0_a0.20_lr1.0_ls1.0_q0.8.bm25lucene_cluster_openaiopenai_lucene_03152026_1", "family": "single"},
+    "squad_m1_dpr": {"dataset": "squad", "run_dir": "experiments/squad/unified_rag_20260412-224925_seed0_a0.20_lr1.0_ls1.0_q0.8.dpr_cluster_hfopenai_squad_main_0412_u0", "family": "single"},
+    "squad_m2_dpr": {"dataset": "squad", "run_dir": "experiments/squad/unified_rag_20260403-110509_seed0_a0.20_lr1.0_ls1.0_q0.8.dpr_cluster_openaiopenai_squad_main", "family": "single"},
+    "squad_m1_bm25": {"dataset": "squad", "run_dir": "experiments/squad/unified_rag_20260412-143234_seed0_a0.20_lr1.0_ls1.0_q0.8.bm25_lucene_cluster_hfopenai_squad_main_0412_u0", "family": "single"},
+    "squad_m2_bm25": {"dataset": "squad", "run_dir": "experiments/squad/unified_rag_20260407-094418_seed0_a0.20_lr1.0_ls1.0_q0.8.bm25_lucene_cluster_openaiopenai_squad_main_0406_u0", "family": "single"},
+    "hotpotqa_m1_dpr": {"dataset": "hotpotqa", "run_dir": "experiments/hotpotqa/unified_rag_20260304-224713_seed0_a0.20_lr1.0_ls1.0_q0.8.dpr_4march", "family": "multi"},
+    "hotpotqa_m2_dpr": {"dataset": "hotpotqa", "run_dir": "experiments/hotpotqa/unified_rag_20260305-215429_seed0_a0.20_lr1.0_ls1.0_q0.8.dpr_5march", "family": "multi"},
+    "hotpotqa_m1_bm25": {"dataset": "hotpotqa", "run_dir": "experiments/hotpotqa/unified_rag_20260303-220846_seed0_a0.20_lr1.0_ls1.0_q0.8.bm25_lucene_3march", "family": "multi"},
+    "hotpotqa_m2_bm25": {"dataset": "hotpotqa", "run_dir": "experiments/hotpotqa/unified_rag_20260302-234627_seed0_a0.20_lr1.0_ls1.0_q0.8.bm25_lucene_1march", "family": "multi"},
+    "nqopen_m2_dpr": {"dataset": "nq_open", "run_dir": "experiments/nq_open/unified_rag_20260322-124346_seed0_a0.20_lr1.0_ls1.0_q0.8.dpr_cluster_openaiopenai_dpr_nq_03222026_1", "family": "single"}
+  }
+}

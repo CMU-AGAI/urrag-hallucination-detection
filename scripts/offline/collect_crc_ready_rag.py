@@ -68,7 +68,7 @@ def maybe_checkpoint(rows: List[Dict[str, Any]], ckpt_path: str, every_n: int) -
         return
     if every_n > 0 and (n % every_n == 0):
         atomic_pickle_dump(ckpt_path, rows)
-        logger.info("[collect_crc_ready_rag] checkpointed %d rows → %s", n, ckpt_path)
+        logger.info("[collect_crc_ready_rag] checkpointed %d rows -> %s", n, ckpt_path)
 
 
 # ------------------------- Helpers -------------------------
@@ -784,7 +784,7 @@ def main() -> None:
     save_crc_ready(args.output, rows)
     if ckpt_path:
         atomic_pickle_dump(ckpt_path, rows)
-        logger.info("[collect_crc_ready_rag] final checkpoint saved → %s", ckpt_path)
+        logger.info("[collect_crc_ready_rag] final checkpoint saved -> %s", ckpt_path)
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -1,11 +1,10 @@
-#!/usr/bin/env python
 """Per-channel audit: which UR-RAG channel realized the unified-score max?
 
 Outputs a small JSON with the trigger fractions per tier
 
 Example
 -------
-.venv/bin/python scripts/offline/posthoc/channel_trigger_audit.py \\
+python scripts/offline/posthoc/channel_trigger_audit.py \\
     --run_dir experiments/triviaqa/unified_rag_<...> \\
     --se_quantile 0.8 \\
     --weights 1 1 1 1 \\

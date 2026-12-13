@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 from __future__ import annotations
 
 import argparse
@@ -95,6 +94,9 @@ def calibrate_retrieval_only(
     t_cal = time.time() - t_cal0
 
     tau_ret = float(ret_grid[idx_ret])
+    if bound > alpha:
+        # ship nothing: no threshold meets the risk bound
+        tau_ret = float("inf")
 
     logger.info(
         "[calibrate_crc_retrieval_only] calibrated in %.2fs | "

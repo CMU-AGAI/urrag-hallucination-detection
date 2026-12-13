@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """
 
 For each alpha in --alphas:
@@ -231,6 +230,8 @@ def main() -> None:
             lf_metrics["fold"] = float(st["fold_idx"])
             lf_metrics["cheap_tau"] = float(lf_cheap.tau)
             lf_metrics["exp_tau"] = float(lf_exp.tau)
+            lf_metrics["cheap_bound"] = float(lf_cheap.bound)
+            lf_metrics["exp_bound"] = float(lf_exp.bound)
             lf_rows.append(lf_metrics)
 
             ur_cheap = calibrate_unified_thresholds(
@@ -258,6 +259,8 @@ def main() -> None:
                 exp_policy=ur_exp,
             )
             ur_metrics["fold"] = float(st["fold_idx"])
+            ur_metrics["cheap_bound"] = float(ur_cheap.bound)
+            ur_metrics["exp_bound"] = float(ur_exp.bound)
             urrag_rows.append(ur_metrics)
 
         sweep_out[f"{alpha:.4f}"] = {

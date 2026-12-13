@@ -33,7 +33,7 @@ class CheapExample:
     evidence_f1: float = np.nan
     answer_f1: float = np.nan
 
-    # NEW: generation-risk features (optional if missing)
+    # generation-risk features (optional if missing)
     pred_answer_support: float = np.nan  # support(pred_answer | docs)
     se_n_clusters: int = -1
     se_p_max_cluster: float = np.nan
@@ -188,7 +188,13 @@ class UnifiedPolicy:
         p_max_cluster: Optional[float] = None,
         pred_answer_support: Optional[float] = None,
     ) -> bool:
-        """Ship if unified_risk <= tau_unified."""
+        """Ship if unified_risk <= tau_unified.
+
+        If calibration found no threshold with bound <= alpha, the tier ships nothing.
+        This also covers policy files saved before the check was added.
+        """
+        if self.bound > self.alpha:
+            return False
         return (
             self.unified_risk(
                 retrieval_score,
